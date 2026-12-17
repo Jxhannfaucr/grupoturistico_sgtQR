@@ -5,6 +5,7 @@ import { X } from "lucide-react"
 import { clsx } from "clsx"
 import { twMerge } from "tailwind-merge"
 import Swal from "sweetalert2"
+import { buildSeatRows, isSeatOccupied } from "../seat-layout"
 
 function cn(...inputs: Parameters<typeof clsx>) {
   return twMerge(clsx(inputs))
@@ -42,24 +43,13 @@ export function AdminSeatMap({ totalAsientos, tipoPlantilla, asientosInfo }: Adm
     [totalAsientos]
   )
 
-  const rows = useMemo(() => {
-    const result: { layout: string; seats: string[] }[] = []
-    let i = 0
-    while (i < seats.length) {
-      const rem = seats.length - i
-      if (tipoPlantilla === "2x2_refuerzo" && rem === 5) {
-        result.push({ layout: "full_5", seats: seats.slice(i, i + 5) }); i += 5
-      } else if (tipoPlantilla === "3x2_ancho") {
-        result.push({ layout: "3+2", seats: seats.slice(i, i + 5) }); i += 5
-      } else {
-        result.push({ layout: "2+2", seats: seats.slice(i, i + 4) }); i += 4
-      }
-    }
-    return result
-  }, [seats, tipoPlantilla])
+  const rows = useMemo(
+    () => buildSeatRows(seats, tipoPlantilla),
+    [seats, tipoPlantilla]
+  )
 
   const is3x2 = tipoPlantilla === "3x2_ancho"
-  const ocupadosCount = asientosInfo.filter(a => a.pasajero !== null).length
+  const ocupadosCount = asientosInfo.filter(isSeatOccupied).length
   const disponiblesCount = totalAsientos - ocupadosCount
 
   const handleSeatClick = (numero: string) => {
@@ -161,7 +151,7 @@ export function AdminSeatMap({ totalAsientos, tipoPlantilla, asientosInfo }: Adm
                           <AdminSeatButton 
                             key={num} 
                             numero={num}
-                            isOccupied={!!seatDictionary[num]?.pasajero}
+                            isOccupied={isSeatOccupied(seatDictionary[num])}
                             onClick={() => handleSeatClick(num)} 
                           />
                         ))}
@@ -173,7 +163,7 @@ export function AdminSeatMap({ totalAsientos, tipoPlantilla, asientosInfo }: Adm
                             <AdminSeatButton 
                               key={num} 
                               numero={num}
-                              isOccupied={!!seatDictionary[num]?.pasajero}
+                              isOccupied={isSeatOccupied(seatDictionary[num])}
                               onClick={() => handleSeatClick(num)} 
                             />
                           ))}
@@ -183,7 +173,7 @@ export function AdminSeatMap({ totalAsientos, tipoPlantilla, asientosInfo }: Adm
                             <AdminSeatButton 
                               key={num} 
                               numero={num}
-                              isOccupied={!!seatDictionary[num]?.pasajero}
+                              isOccupied={isSeatOccupied(seatDictionary[num])}
                               onClick={() => handleSeatClick(num)} 
                             />
                           ))}

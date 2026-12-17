@@ -32,12 +32,14 @@ desktop.ini
 
 # 6. SEGURIDAD CRÍTICA: Archivos de variables de entorno - NUNCA SUBIR
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
-backend/.env
-frontend/.env
+.env.*
+!.env.example
+!.env.*.example
+.vercel/
+*.env
+!*.env.example
 
 # 7. Caché de compilación
 frontend/tsconfig.tsbuildinfo
+frontend/test-results/
+frontend/playwright-report/

@@ -2,13 +2,15 @@
 
 import { useEffect, useState, useMemo } from "react"
 import { useParams, useRouter } from "next/navigation"
-import { ArrowLeft, Loader2, DollarSign, TrendingDown, Activity } from "lucide-react"
+import { ArrowLeft, Loader2, DollarSign, TrendingDown, Activity, Share2 } from "lucide-react"
 
 import { AdminPageHeader } from "@/components/admin/admin-page-header"
 import { AdminPageShell } from "@/components/admin/admin-page-shell"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AdminSeatMap, AdminSeatData } from "@/features/viajes/components/admin-seat-map"
+import { AvailabilityShareDialog } from "@/features/viajes/components/availability-share-dialog"
+import { createAvailabilityShare, type AvailabilityShare } from "@/features/viajes/availability-share"
 import { AbonosPanel } from "@/features/viajes/components/abonos-panel"
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:5001"
@@ -38,6 +40,39 @@ export default function ViajeDetallePage() {
   const [data, setData] = useState<ViajeDetalle | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
+
+  const [shareOpen, setShareOpen] = useState(false)
+  const [shareLoading, setShareLoading] = useState(false)
+  const [shareError, setShareError] = useState("")
+  const [shareData, setShareData] = useState<AvailabilityShare | null>(null)
+
+  async function handleShare() {
+    if (shareLoading) return
+    setShareLoading(true)
+    setShareError("")
+    try {
+      const token = localStorage.getItem("access_token")
+      if (!token) throw new Error("Inicia sesión de nuevo para compartir la disponibilidad.")
+      const options = { headers: { Authorization: `Bearer ${token}` } }
+      // Dos lecturas solo al compartir: datos del viaje y el mismo mapa vigente.
+      // No usar /publico: ese GET realiza escrituras de limpieza de bloqueos.
+      const [tripResponse, mapResponse] = await Promise.all([
+        fetch(`${API_URL}/api/viajes/${viajeId}`, options),
+        fetch(`${API_URL}/api/viajes/${viajeId}/asientos-admin`, options),
+      ])
+      if (!tripResponse.ok || !mapResponse.ok) throw new Error("No se pudo actualizar la disponibilidad. Intenta de nuevo.")
+      const trip = await tripResponse.json()
+      const currentMap: ViajeDetalle = await mapResponse.json()
+      const publicData = createAvailabilityShare(trip, currentMap)
+      setData(currentMap)
+      setShareData(publicData)
+      setShareOpen(true)
+    } catch (err) {
+      setShareError(err instanceof Error ? err.message : "No se pudo preparar la disponibilidad.")
+    } finally {
+      setShareLoading(false)
+    }
+  }
 
   useEffect(() => {
     async function fetchDetalles() {
@@ -93,8 +128,17 @@ export default function ViajeDetallePage() {
         <AdminPageHeader
           title={`Control del Viaje #${viajeId}`}
           description="Rendimiento financiero y distribución logística de pasajeros."
+          actions={data && !error ? (
+            <Button onClick={handleShare} disabled={shareLoading}>
+              {shareLoading ? <Loader2 className="size-4 animate-spin" /> : <Share2 className="size-4" />}
+              {shareLoading ? "Actualizando disponibilidad…" : "Compartir disponibilidad"}
+            </Button>
+          ) : undefined}
         />
       </div>
+
+      {shareError && <p role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{shareError}</p>}
+      <AvailabilityShareDialog data={shareData} open={shareOpen} onOpenChange={setShareOpen} />
 
       <div className="mt-2">
         {loading && (

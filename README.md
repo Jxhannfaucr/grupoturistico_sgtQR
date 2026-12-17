@@ -26,3 +26,25 @@ El proyecto está dividido en dos microservicios principales contenerizados:
 5. **Gestión de Abonos (Layaway):** Módulo paralelo de control financiero para pagos fraccionados. Registra el historial de pagos y genera el pase de abordar únicamente al completar el 100% del saldo.
 6. **Centro de Control Logístico:** Vista administrativa con mapa de asientos interactivo que cruza la ocupación física con métricas financieras calculadas al vuelo (Ingreso Bruto, Lucro Cesante y Rendimiento % de ocupación).
 7. **Gestión del Ciclo de Vida:** Interceptores y filtros a nivel ORM que bloquean transacciones y ocultan automáticamente la data de viajes finalizados o cancelados, manteniendo intacto el historial para futuras analíticas.
+
+## Compartir disponibilidad de un viaje
+
+En **Viajes → Control del viaje → Compartir disponibilidad** se abre una vista previa vertical con el logo, destino, fecha, ocupación y distribución del bus. **Descargar PNG** guarda la composición completa a 1080 × 1920 píxeles; **Abrir imagen** permite guardarla también desde Fotos en iPhone.
+
+Al abrir la vista se consultan únicamente los dos GET administrativos existentes: detalle del viaje y mapa de asientos. La ocupación coincide con el mapa administrativo (tiquetes vigentes; no incluye bloqueos temporales de compra). El PNG conserva la fecha y hora de la consulta, pues la disponibilidad puede cambiar después. No se realizan consultas adicionales al exportar ni se incluyen datos personales, pagos o identificadores internos.
+
+La generación usa Canvas 2D con dimensiones fijas, la tipografía Onest y el logo local. La vista previa y la descarga usan el mismo PNG. Las tres plantillas existentes comparten la misma función de distribución; un mapa incompleto impide la exportación.
+
+### Validación local
+
+Con el frontend iniciado en `http://localhost:3000`:
+
+```sh
+cd frontend
+npm ci
+npx playwright install chromium webkit
+npm run test:availability
+npx tsc --noEmit
+```
+
+Las pruebas usan datos simulados e interceptan todas las solicitudes `/api/`; no necesitan credenciales ni acceso a la base de datos. Cubren escritorio, móvil y WebKit con emulación de iPhone, numeración y colores de cada asiento, privacidad, dimensiones, descarga, errores y conservación de la vista administrativa. Los PNG de prueba quedan en `frontend/test-results/`, excluido de Git. La emulación no sustituye una comprobación en un iPhone físico.
