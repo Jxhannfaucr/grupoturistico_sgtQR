@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { availabilityFilename, type AvailabilityShare } from "../availability-share"
 import { renderAvailabilityPoster } from "../availability-poster"
+import { posterImageUrl, PosterBrowserError } from "../poster-browser"
 
 type Props = {
   data: AvailabilityShare | null
@@ -21,19 +22,19 @@ export function AvailabilityShareDialog({ data, open, onOpenChange }: Props) {
   useEffect(() => {
     if (!open || !data) return
     let cancelled = false
-    let objectUrl: string | undefined
+    let releaseImage: (() => void) | undefined
     setImageUrl(null)
     setError("")
-    renderAvailabilityPoster(data).then(blob => {
-      if (cancelled) return
-      objectUrl = URL.createObjectURL(blob)
-      setImageUrl(objectUrl)
-    }).catch(() => {
-      if (!cancelled) setError("No se pudo crear la imagen completa. Reintenta la generación.")
+    renderAvailabilityPoster(data).then(posterImageUrl).then(image => {
+      if (cancelled) { image.release(); return }
+      releaseImage = image.release
+      setImageUrl(image.url)
+    }).catch(err => {
+      if (!cancelled) setError(err instanceof PosterBrowserError ? err.message : "No se pudo crear la imagen completa. Reintenta la generación.")
     })
     return () => {
       cancelled = true
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
+      releaseImage?.()
     }
   }, [data, open, attempt])
 
@@ -68,7 +69,7 @@ export function AvailabilityShareDialog({ data, open, onOpenChange }: Props) {
               <Button asChild variant="outline"><a href={imageUrl} target="_blank" rel="noopener noreferrer"><ExternalLink />Abrir imagen</a></Button>
             </div>
           )}
-          <p className="text-xs text-muted-foreground">En iPhone también puedes abrir la imagen y mantenerla presionada para guardarla en Fotos.</p>
+          <p className="text-xs text-muted-foreground">En el celular también puedes abrir la imagen y mantenerla presionada para guardarla. Si el navegador de otra aplicación no lo permite, abre la página en tu navegador habitual.</p>
         </div>
       </DialogContent>
     </Dialog>

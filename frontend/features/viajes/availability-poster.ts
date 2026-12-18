@@ -1,4 +1,5 @@
 import type { AvailabilityShare } from "./availability-share"
+import { canvasPng, posterFont, PosterBrowserError } from "./poster-browser"
 
 export const POSTER_WIDTH = 1080
 export const POSTER_HEIGHT = 1920
@@ -10,8 +11,17 @@ const colors = {
 function loadLogo(): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const image = new Image()
-    image.onload = () => resolve(image)
-    image.onerror = () => reject(new Error("No se pudo cargar el logo. Intenta de nuevo."))
+    const timer = setTimeout(() => {
+      image.onload = null
+      image.onerror = null
+      reject(new PosterBrowserError("No se pudo cargar el logo. Revisa tu conexión e intenta de nuevo."))
+    }, 15000)
+    image.crossOrigin = "anonymous"
+    image.onload = () => { clearTimeout(timer); resolve(image) }
+    image.onerror = () => {
+      clearTimeout(timer)
+      reject(new PosterBrowserError("No se pudo cargar el logo. Revisa tu conexión e intenta de nuevo."))
+    }
     image.src = "/images/logo.jpeg"
   })
 }
@@ -19,13 +29,12 @@ function loadLogo(): Promise<HTMLImageElement> {
 // Canvas fijo, sin capturar el DOM ni depender de scroll, viewport o pixel ratio.
 // Solo usa APIs 2D estándar; no usa foreignObject ni CSS rasterizado en Safari.
 export async function renderAvailabilityPoster(data: AvailabilityShare): Promise<Blob> {
-  const font = getComputedStyle(document.body).getPropertyValue("--font-onest").trim() || "sans-serif"
-  const [logo] = await Promise.all([loadLogo(), document.fonts.load(`700 48px ${font}`), document.fonts.ready])
+  const [logo, font] = await Promise.all([loadLogo(), posterFont()])
   const canvas = document.createElement("canvas")
   canvas.width = POSTER_WIDTH
   canvas.height = POSTER_HEIGHT
   const ctx = canvas.getContext("2d")
-  if (!ctx) throw new Error("Este navegador no permite generar la imagen.")
+  if (!ctx) throw new PosterBrowserError("Este navegador no permite crear imágenes. Abre la página directamente en Chrome, Safari o Firefox.")
   ctx.imageSmoothingEnabled = true
   ctx.imageSmoothingQuality = "high"
 
@@ -142,10 +151,5 @@ export async function renderAvailabilityPoster(data: AvailabilityShare): Promise
   text(data.disponibles ? "Contáctanos y acompáñanos en esta aventura." : "Gracias por ser parte de esta aventura.", 540, 1850, 24, colors.teal, 500, "center")
   text(`Disponibilidad al ${data.actualizado} · Costa Rica`, 540, 1890, 18, colors.muted, 500, "center")
 
-  return new Promise((resolve, reject) => canvas.toBlob(blob => {
-    // Liberar la memoria del canvas, especialmente en dispositivos iOS.
-    canvas.width = 0; canvas.height = 0
-    if (blob) resolve(blob)
-    else reject(new Error("No se pudo generar el PNG. Intenta de nuevo."))
-  }, "image/png"))
+  return canvasPng(canvas)
 }

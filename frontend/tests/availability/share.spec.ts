@@ -175,3 +175,39 @@ test("actualiza el mapa al compartir y cubre bus vacío, lleno y nombre largo", 
     await dialog.getByRole("button", { name: "Close", exact: true }).click()
   }
 })
+
+for (const mode of ["font-rejected", "font-unavailable", "font-stalled", "toBlob-missing", "toBlob-null", "toBlob-throws", "toBlob-stalled", "embedded-browser"] as const) {
+  test(`compatibilidad de exportación: ${mode}`, async ({ page }) => {
+    await page.addInitScript(mode => {
+      localStorage.setItem("access_token", "sesion-simulada")
+      if (mode === "font-rejected" || mode === "embedded-browser") {
+        document.fonts.load = () => Promise.reject(new DOMException("Fuente no disponible", "NetworkError"))
+      }
+      if (mode === "font-unavailable") Object.defineProperty(document, "fonts", { value: undefined })
+      if (mode === "font-stalled") document.fonts.load = () => new Promise(() => {})
+      if (mode === "toBlob-missing") Object.defineProperty(HTMLCanvasElement.prototype, "toBlob", { value: undefined })
+      if (mode === "toBlob-null" || mode === "embedded-browser") HTMLCanvasElement.prototype.toBlob = cb => cb(null)
+      if (mode === "toBlob-throws") HTMLCanvasElement.prototype.toBlob = () => { throw new DOMException("No permitido", "NotSupportedError") }
+      if (mode === "toBlob-stalled") HTMLCanvasElement.prototype.toBlob = () => {}
+      if (mode === "embedded-browser") URL.createObjectURL = () => { throw new DOMException("URL bloqueada", "NotSupportedError") }
+    }, mode)
+    await page.route("**/api/**", route => {
+      if (route.request().method() !== "GET") return route.abort()
+      const path = new URL(route.request().url()).pathname
+      if (path.endsWith("asientos-admin")) return route.fulfill({ json: fixture(65, "3x2_ancho", 40) })
+      if (path === "/api/viajes/913") return route.fulfill({ json: trip })
+      return route.abort()
+    })
+    await page.goto("/admin/viajes/913")
+    await page.getByRole("button", { name: "Compartir disponibilidad", exact: true }).click()
+    const dialog = page.getByRole("dialog")
+    const preview = dialog.getByRole("img")
+    await expect(preview).toBeVisible({ timeout: 12000 })
+    const dimensions = await preview.evaluate((img: HTMLImageElement) => ({ w: img.naturalWidth, h: img.naturalHeight }))
+    expect(dimensions).toEqual({ w: 1080, h: 1920 })
+    await expect(preview).toHaveAttribute("alt", /25 de 65/)
+    await expect(dialog.getByRole("link", { name: "Descargar PNG" })).toBeVisible()
+    if (mode === "embedded-browser") await expect(preview).toHaveAttribute("src", /^data:image\/png;base64,/)
+    await dialog.getByRole("button", { name: "Close", exact: true }).click()
+  })
+}
