@@ -129,7 +129,7 @@ export default function DashboardPage() {
                 accent="amber"
                 label="Saldo pendiente"
                 value={formatCurrency(stats.saldo_pendiente_abonos)}
-                hint="Deuda restante de los abonos activos"
+                hint="Abonos activos de viajes no cancelados; incluye 3 días de gracia."
               />
               <OcupacionCard stats={stats} />
               <KpiCard
@@ -137,7 +137,7 @@ export default function DashboardPage() {
                 accent="blue"
                 label="Tickets del mes"
                 value={stats.tickets_mes_actual}
-                hint="Emitidos este mes, sin contar cancelados"
+                hint="Emitidos este mes; excluye tiquetes y viajes cancelados."
               />
             </div>
           </section>

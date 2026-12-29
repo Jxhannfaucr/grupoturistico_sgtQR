@@ -10,6 +10,7 @@ from app.models.asiento import Asiento, EstadoAsiento
 from app.models.ticket import EstadoTicket, Ticket
 from app.models.token import Token
 from app.models.viaje import Viaje
+from app.services.visibilidad_service import filtro_visible
 
 
 def _ahora_local() -> datetime:
@@ -45,18 +46,24 @@ def _ingresos_mes(db, inicio_mes, cancelados=False):
 
 
 def _saldo_pendiente_abonos(db):
+    """Saldo operativo de planes activos: excluye viajes cancelados o fuera de gracia."""
     payments = _pagos_efectivos()
     paid = select(payments.c.plan_id,func.sum(payments.c.monto).label("pagado")).group_by(payments.c.plan_id).subquery()
     rows = (db.query(AbonoPlan.precio_total,func.coalesce(paid.c.pagado,0))
         .outerjoin(paid,paid.c.plan_id==AbonoPlan.id).join(Viaje,Viaje.id==AbonoPlan.viaje_id)
-        .filter(AbonoPlan.estado==EstadoAbonoPlan.ACTIVO,Viaje.estado!="cancelado").all())
+        .filter(AbonoPlan.estado==EstadoAbonoPlan.ACTIVO,Viaje.estado!="cancelado",
+                filtro_visible()).all())
     return sum(max(float(price)-float(amount),0) for price,amount in rows)
 
 
 def _tickets_mes(db: Session, inicio_mes: datetime) -> int:
+    """Emisiones del mes local en viajes no cancelados, sin aplicar la gracia."""
     return (
         db.query(func.count(Ticket.id))
-        .filter(Ticket.creado_en >= inicio_mes, Ticket.estado != EstadoTicket.CANCELADO)
+        .join(Asiento, Asiento.id == Ticket.asiento_id)
+        .join(Viaje, Viaje.id == Asiento.viaje_id)
+        .filter(Ticket.creado_en >= inicio_mes, Ticket.creado_en < _fin_mes_utc(),
+                Ticket.estado != EstadoTicket.CANCELADO, Viaje.estado != "cancelado")
         .scalar()
     )
 
