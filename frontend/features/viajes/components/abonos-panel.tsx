@@ -1,7 +1,11 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState, useRef } from "react"
+import { operationId, completeOperation } from "@/lib/api/operation"
+import { escapeHtml } from "@/lib/html"
+import { PaymentCorrectionDialog } from "@/features/viajes/components/payment-correction-dialog"
 import Swal from "sweetalert2"
+import { parseApiError } from "@/lib/api/errors"
 import {
   Ban,
   ClipboardCopy,
@@ -108,6 +112,7 @@ export function AbonosPanel({ viajeId, precioSugerido }: AbonosPanelProps) {
   const [status, setStatus] = useState<"idle" | "loading" | "error" | "success">("idle")
   const [errorMsg, setErrorMsg] = useState("")
   const [createOpen, setCreateOpen] = useState(false)
+  const [correctionPlan, setCorrectionPlan] = useState<AbonoPlan | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
 
   const fetchPlanes = useCallback(async () => {
@@ -162,8 +167,7 @@ export function AbonosPanel({ viajeId, precioSugerido }: AbonosPanelProps) {
       })
 
       if (!res.ok) {
-        const errBody = await res.json().catch(() => null)
-        throw new Error(errBody?.detail ?? "Error al crear el plan de abono")
+        throw new Error(await parseApiError(res))
       }
 
       Swal.fire({
@@ -187,13 +191,15 @@ export function AbonosPanel({ viajeId, precioSugerido }: AbonosPanelProps) {
     }
   }
 
+  const paymentOperations = useRef(new Map<number, { amount: number; id: string }>())
+
   async function handleRegistrarPago(plan: AbonoPlan) {
     const { value: monto } = await Swal.fire({
       title: "Registrar pago",
       html: `
         <div style="text-align:left; font-size:14px; margin-bottom:10px;">
-          <p><strong>Cliente:</strong> ${plan.cliente_nombre}</p>
-          <p><strong>Saldo pendiente:</strong> ${formatCurrency(plan.saldo_pendiente)}</p>
+          <p><strong>Cliente:</strong> ${escapeHtml(plan.cliente_nombre)}</p>
+          <p><strong>Saldo pendiente:</strong> ${escapeHtml(formatCurrency(plan.saldo_pendiente))}</p>
         </div>
       `,
       input: "number",
@@ -215,23 +221,30 @@ export function AbonosPanel({ viajeId, precioSugerido }: AbonosPanelProps) {
     if (monto === undefined || monto === null || monto === "") return
 
     try {
+      const amount = Number(monto)
+      let operation = paymentOperations.current.get(plan.id)
+      if (operation?.amount !== amount) {
+        operation = { amount, id: await operationId(`pago:${plan.id}`, String(amount)) }
+        paymentOperations.current.set(plan.id, operation)
+      }
       const res = await fetch(`${API_URL}/api/abonos/${plan.id}/pagos`, {
         method: "POST",
         headers: getAuthHeaders(),
-        body: JSON.stringify({ monto: Number(monto) }),
+        body: JSON.stringify({ monto: amount, operacion_id: operation.id }),
       })
 
       if (!res.ok) {
-        const errBody = await res.json().catch(() => null)
-        throw new Error(errBody?.detail ?? "No se pudo registrar el pago.")
+        throw new Error(await parseApiError(res))
       }
 
       const data = await res.json()
 
+      paymentOperations.current.delete(plan.id)
+      completeOperation(`pago:${plan.id}`)
       if (data.token_codigo) {
         await Swal.fire({
           title: "¡Plan completado!",
-          html: `El abono llegó al 100%. Token generado: <strong class="font-mono text-lg">${data.token_codigo}</strong>`,
+          html: `El abono llegó al 100%. Token generado: <strong class="font-mono text-lg">${escapeHtml(data.token_codigo)}</strong>`,
           icon: "success",
           confirmButtonColor: "#171717",
         })
@@ -258,9 +271,12 @@ export function AbonosPanel({ viajeId, precioSugerido }: AbonosPanelProps) {
 
   async function handleCancelar(plan: AbonoPlan) {
     const result = await Swal.fire({
-      title: `¿Cancelar el abono de "${plan.cliente_nombre}"?`,
-      text: "Esta acción solo cambia el estado del plan a cancelado; los pagos ya registrados no se revierten.",
+      titleText: `¿Cancelar el abono de "${plan.cliente_nombre}"?`,
+      text: "Libera el compromiso comercial y cancela su token. Primero deben cancelarse sus tiquetes vigentes. Conserva pagos e historial; cualquier devolución se concilia aparte.",
       icon: "warning",
+      input: "textarea",
+      inputLabel: "Motivo de la cancelación definitiva",
+      inputValidator: value => !value || value.trim().length < 10 || value.length > 500 ? "Escribe entre 10 y 500 caracteres." : undefined,
       showCancelButton: true,
       confirmButtonColor: "#dc2626",
       cancelButtonColor: "#171717",
@@ -274,11 +290,11 @@ export function AbonosPanel({ viajeId, precioSugerido }: AbonosPanelProps) {
       const res = await fetch(`${API_URL}/api/abonos/${plan.id}/cancelar`, {
         method: "PATCH",
         headers: getAuthHeaders(),
+        body: JSON.stringify({ motivo: String(result.value).trim() }),
       })
 
       if (!res.ok) {
-        const errBody = await res.json().catch(() => null)
-        throw new Error(errBody?.detail ?? "No se pudo cancelar el plan.")
+        throw new Error(await parseApiError(res))
       }
 
       Swal.fire({
@@ -339,7 +355,7 @@ export function AbonosPanel({ viajeId, precioSugerido }: AbonosPanelProps) {
       {/* Acciones */}
       <div className="flex items-center justify-between rounded-2xl border border-border/70 bg-card p-4 shadow-sm">
         <p className="text-sm text-muted-foreground">
-          Control manual de inventario: los planes de abono no reservan asientos.
+          Cada plan reserva capacidad comercial desde su creación. Los asientos físicos se eligen al emitir los tiquetes.
         </p>
         <Button
           className="rounded-full shadow-md shadow-primary/25"
@@ -500,7 +516,7 @@ export function AbonosPanel({ viajeId, precioSugerido }: AbonosPanelProps) {
 
                     {/* Acciones */}
                     <TableCell className="pr-5 text-right">
-                      <DropdownMenu>
+                      <DropdownMenu modal={false}>
                         <DropdownMenuTrigger asChild>
                           <Button
                             variant="ghost"
@@ -512,6 +528,7 @@ export function AbonosPanel({ viajeId, precioSugerido }: AbonosPanelProps) {
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
+                          {!!plan.movimientos?.length && <DropdownMenuItem onClick={() => setCorrectionPlan(plan)}>Corregir pago registrado</DropdownMenuItem>}
                           {plan.estado === "activo" && (
                             <DropdownMenuItem onClick={() => handleRegistrarPago(plan)}>
                               <CreditCard className="mr-2 h-4 w-4" />
@@ -526,7 +543,7 @@ export function AbonosPanel({ viajeId, precioSugerido }: AbonosPanelProps) {
                               Copiar código de token
                             </DropdownMenuItem>
                           )}
-                          {plan.estado === "activo" && (
+                          {plan.estado !== "cancelado" && (
                             <>
                               <DropdownMenuSeparator />
                               <DropdownMenuItem
@@ -549,6 +566,7 @@ export function AbonosPanel({ viajeId, precioSugerido }: AbonosPanelProps) {
         </div>
       )}
 
+      <PaymentCorrectionDialog plan={correctionPlan} onClose={() => setCorrectionPlan(null)} onCorrected={() => { void fetchPlanes() }} />
       <AbonoPlanCreateDialog
         open={createOpen}
         onOpenChange={setCreateOpen}

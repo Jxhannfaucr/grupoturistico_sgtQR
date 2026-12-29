@@ -20,6 +20,7 @@ type ViajeDetalle = {
   precio: number
   total_asientos: number
   tipo_plantilla: string
+  capacidad_comercial?: { disponibles_venta: number; comprometidos: number; fisicamente_libres: number; pendientes_lotes: number; pendientes_abonos: number; incidencias: number }
   mapa: AdminSeatData[]
 }
 
@@ -164,8 +165,8 @@ export default function ViajeDetallePage() {
                 </div>
                 <div>
                   <p className="text-2xl font-bold text-emerald-950">{formatCurrency(kpis.ingresoBruto)}</p>
-                  <p className="text-sm font-medium text-emerald-900">Ingreso Bruto</p>
-                  <p className="text-xs text-emerald-700/80">Capital confirmado en asientos</p>
+                  <p className="text-sm font-medium text-emerald-900">Valor referencial asignado</p>
+                  <p className="text-xs text-emerald-700/80">Estimación a tarifa actual; no es cobro registrado</p>
                 </div>
               </div>
 
@@ -175,8 +176,8 @@ export default function ViajeDetallePage() {
                 </div>
                 <div>
                   <p className="text-2xl font-bold text-amber-950">{formatCurrency(kpis.lucroCesante)}</p>
-                  <p className="text-sm font-medium text-amber-900">Costo de Oportunidad</p>
-                  <p className="text-xs text-amber-700/80">Capital perdido por asientos libres</p>
+                  <p className="text-sm font-medium text-amber-900">Valor referencial sin asignar</p>
+                  <p className="text-xs text-amber-700/80">Asientos sin asignar; pueden estar comprometidos</p>
                 </div>
               </div>
 
@@ -192,6 +193,12 @@ export default function ViajeDetallePage() {
               </div>
             </div>
 
+            {data.capacidad_comercial && <div className="rounded-2xl border p-4 text-sm space-y-2">
+              <p>{data.capacidad_comercial.fisicamente_libres} asientos físicos sin asignar · {data.capacidad_comercial.disponibles_venta} plazas para nuevas ventas</p>
+              <p>{data.capacidad_comercial.pendientes_lotes} pendientes de lotes · {data.capacidad_comercial.pendientes_abonos} pendientes de abonos</p>
+              {!!data.capacidad_comercial.incidencias && <p role="alert" className="text-amber-700">Hay incidencias que requieren conciliación. No se han descartado compromisos.</p>}
+              <p className="text-muted-foreground">Un asiento verde no significa que exista una plaza comercial para vender.</p>
+            </div>}
             {/* Asientos / Abonos */}
             <Tabs defaultValue="asientos">
               <TabsList>

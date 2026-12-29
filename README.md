@@ -48,3 +48,5 @@ npx tsc --noEmit
 ```
 
 Las pruebas usan datos simulados e interceptan todas las solicitudes `/api/`; no necesitan credenciales ni acceso a la base de datos. Cubren escritorio, móvil y WebKit con emulación de iPhone, numeración y colores de cada asiento, privacidad, dimensiones, descarga, errores y conservación de la vista administrativa. Los PNG de prueba quedan en `frontend/test-results/`, excluido de Git. La emulación no sustituye una comprobación en un iPhone físico.
+
+Los archivos `.env`, `.env.*`, `*.env` y `.vercel/` se excluyen de Git; las plantillas `*.env.example` sin secretos se conservan. El backend exige `SECRET_KEY` desde el entorno. `backend/.dockerignore` evita copiar archivos de entorno a futuras imágenes Docker.

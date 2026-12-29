@@ -6,6 +6,7 @@ import { buildSeatRows } from "../../features/viajes/seat-layout"
 const trip = { nombre: "Escapada a Puerto Viejo", fecha_salida: "2027-02-14T00:00:00", precio: 25000, id: 913 }
 function fixture(total: number, template: string, occupied = 17) {
   return {
+    estado_viaje: "activo", capacidad_comercial: { disponibles_venta: total-occupied, comprometidos: occupied },
     viaje_id: 913, precio: 25000, total_asientos: total, tipo_plantilla: template,
     mapa: Array.from({ length: total }, (_, i) => ({
       numero: String(i + 1), estado_asiento: i < occupied ? "reservado" : "disponible",
@@ -24,7 +25,7 @@ test("distribuciones existentes, numeración real, privacidad y fecha estable", 
   const data = createAvailabilityShare(trip, map, new Date("2027-01-02T12:34:00Z"))
   expect(data.disponibles).toBe(32)
   expect(data.fecha).toContain("14 de febrero de 2027")
-  expect(Object.keys(data).sort()).toEqual(["actualizado", "destino", "disponibles", "fecha", "filas", "total"])
+  expect(Object.keys(data).sort()).toEqual(["actualizado", "comprometidos", "destino", "disponibles", "fecha", "filas", "fisicamenteLibres", "total"])
   for (const seat of data.filas.flatMap(row => row.seats)) expect(Object.keys(seat).sort()).toEqual(["numero", "ocupado"])
   expect(JSON.stringify(data)).not.toMatch(/PRIVADO|example|precio|viaje_id|pasajero|email|telefono|token|913/)
   const actualNumbers = fixture(4, "2x2_estandar", 0)

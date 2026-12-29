@@ -13,6 +13,7 @@ class TokenCreate(BaseModel):
 
 
 class TokenUpdate(BaseModel):
+    motivo: Optional[str] = Field(None, min_length=10, max_length=500)
     capacidad_total: Optional[int] = Field(None, gt=0, description="Nueva capacidad total del lote")
 
 

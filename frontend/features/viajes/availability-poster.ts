@@ -103,15 +103,15 @@ export async function renderAvailabilityPoster(data: AvailabilityShare): Promise
   titleLines.forEach((line, i) => text(line, 74, 282 + i * (titleSize + 6), titleSize, "#ffffff", 800))
   text(data.fecha, 74, 391, 28, "#ffffff", 500)
 
-  const occupied = data.total - data.disponibles
+  const occupied = data.total - data.fisicamenteLibres
   const percentage = Math.round(occupied / data.total * 100)
   text(String(data.disponibles).padStart(2, "0"), 74, 568, 110, colors.ink, 800)
-  text(data.disponibles === 1 ? "ASIENTO DISPONIBLE" : "ASIENTOS DISPONIBLES", 78, 608, 23, colors.teal, 700)
-  text(`${occupied} de ${data.total} ocupados`, 1006, 506, 27, colors.ink, 700, "right")
-  text(`${percentage}% del bus reservado`, 1006, 546, 23, colors.muted, 500, "right")
+  text(data.disponibles === 1 ? "PLAZA PARA NUEVA VENTA" : "PLAZAS PARA NUEVAS VENTAS", 78, 608, 21, colors.teal, 700)
+  text(`${occupied} de ${data.total} asignados`, 1006, 506, 27, colors.ink, 700, "right")
+  text(`${data.comprometidos} plazas comprometidas`, 1006, 546, 23, colors.muted, 500, "right")
   box(640, 570, 366, 12, 6, "#e2e6dc")
   if (occupied) box(640, 570, Math.max(12, 366 * occupied / data.total), 12, 6, colors.orange)
-  text("Encuentra tu lugar y vive el viaje", 540, 674, 26, colors.ink, 600, "center")
+  text("Verde: sin asignar; puede estar comprometido", 540, 674, 26, colors.ink, 600, "center")
 
   // Escala uniforme calculada con TODAS las filas: siempre cabe el bus completo.
   const isWide = data.filas.some(row => row.layout === "3+2")
@@ -143,11 +143,11 @@ export async function renderAvailabilityPoster(data: AvailabilityShare): Promise
   ctx.restore()
 
   box(184, 1628, 28, 28, 8, colors.green)
-  text("Disponible", 227, 1650, 25, colors.ink, 600)
+  text("Sin asignar", 227, 1650, 25, colors.ink, 600)
   box(607, 1628, 28, 28, 8, colors.red)
-  text("Ocupado", 650, 1650, 25, colors.ink, 600)
+  text("Asignado", 650, 1650, 25, colors.ink, 600)
   box(74, 1706, 932, 103, 28, colors.ink)
-  text(data.disponibles ? "¡Reserva tu espacio!" : "¡Bus completo!", 540, 1771, 40, "#ffffff", 800, "center")
+  text(data.disponibles ? "¡Reserva tu espacio!" : "Sin plazas para nuevas ventas", 540, 1771, 34, "#ffffff", 800, "center")
   text(data.disponibles ? "Contáctanos y acompáñanos en esta aventura." : "Gracias por ser parte de esta aventura.", 540, 1850, 24, colors.teal, 500, "center")
   text(`Disponibilidad al ${data.actualizado} · Costa Rica`, 540, 1890, 18, colors.muted, 500, "center")
 

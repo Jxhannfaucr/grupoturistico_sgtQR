@@ -2,7 +2,9 @@
 
 import { useState, useEffect, useCallback, useRef } from "react"
 import { useParams } from "next/navigation"
+import { operationId } from "@/lib/api/operation"
 import Swal from "sweetalert2"
+import { parseApiError } from "@/lib/api/errors"
 import { AlertCircle, Loader2, MapPin, CalendarDays, Clock, Timer } from "lucide-react"
 
 import { SeatSelector } from "./seat-selector"
@@ -63,11 +65,13 @@ export default function ReservarPage() {
   const [status, setStatus] = useState<"loading" | "error" | "ready">("loading")
   const [errorMsg, setErrorMsg] = useState("")
   const [selectedSeats, setSelectedSeats] = useState<string[]>([])
+  const [confirmedHashes, setConfirmedHashes] = useState<string[]>([])
   const [confirmedSeats, setConfirmedSeats] = useState<string[]>([])
   const [pasajeros, setPasajeros] = useState<PasajeroForm[]>([])
   const [tokenReserva, setTokenReserva] = useState("")
   const [step, setStep] = useState<"seats" | "form" | "done">("seats")
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const submissionRef = useRef<{ payload: string; id: string } | null>(null)
 
   const [sessionId, setSessionId] = useState<string>("")
 
@@ -194,10 +198,9 @@ export default function ReservarPage() {
       if (res.ok) {
         setSelectedSeats((prev) => [...prev, numero])
       } else {
-        const errorData = await res.json()
         Swal.fire({
           title: "Asiento no disponible",
-          text: errorData.detail ?? "Alguien más acaba de apartar este asiento.",
+          text: await parseApiError(res),
           icon: "error",
           confirmButtonColor: "#ea580c",
         })
@@ -256,27 +259,33 @@ export default function ReservarPage() {
 
     setIsSubmitting(true)
     try {
+      const payload = {
+        token: tokenReserva.trim(),
+        session_id: sessionId,
+        asientos: pasajeros.map(p => ({
+          numero_asiento: p.numero_asiento,
+          nombre_pasajero: p.nombre_pasajero,
+          email_pasajero: p.email_pasajero || undefined,
+          punto_abordaje_pasajero: p.punto_abordaje_pasajero || puntoAbordaje,
+          telefono_pasajero: p.telefono_pasajero || undefined,
+        })),
+      }
+      const serialized = JSON.stringify(payload)
+      if (submissionRef.current?.payload !== serialized) {
+        submissionRef.current = { payload: serialized, id: await operationId(`emision:${viajeId}`, serialized) }
+      }
       const res = await fetch(`${API_URL}/api/viajes/${viajeId}/reservar`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          token: tokenReserva.trim(),
-          session_id: sessionId,
-          asientos: pasajeros.map(p => ({
-            numero_asiento: p.numero_asiento,
-            nombre_pasajero: p.nombre_pasajero,
-            email_pasajero: p.email_pasajero || undefined,
-            punto_abordaje_pasajero: p.punto_abordaje_pasajero || puntoAbordaje,
-            telefono_pasajero: (p as any).telefono_pasajero || undefined
-          }))
-        }),
+        body: JSON.stringify({ ...payload, operacion_id: submissionRef.current.id }),
       })
 
       if (!res.ok) {
-        const body = await res.json().catch(() => null)
-        throw new Error(body?.detail ?? "Error al validar el token o reservar.")
+        throw new Error(await parseApiError(res))
       }
 
+      const confirmation = await res.json()
+      setConfirmedHashes(confirmation.hashes)
       setConfirmedSeats([...selectedSeats])
       setTimerActive(false)
       setStep("done")
@@ -293,7 +302,7 @@ export default function ReservarPage() {
   if (!viaje) return null
 
   if (step === "done") {
-    return <ConfirmationScreen viajeName={viaje.nombre} fecha={viaje.fecha_salida} hora={viaje.hora_salida} lugar={viaje.lugar_abordaje} asientos={confirmedSeats} />
+    return <ConfirmationScreen viajeName={viaje.nombre} fecha={viaje.fecha_salida} hora={viaje.hora_salida} lugar={viaje.lugar_abordaje} asientos={confirmedSeats} hashes={confirmedHashes} />
   }
 
   const timerUrgent = timerSeconds < 60

@@ -2,7 +2,10 @@
 
 import { useState, useEffect, useCallback, useMemo } from "react"
 import { useRouter } from "next/navigation"
+import { escapeHtml } from "@/lib/html"
+import { Checkbox } from "@/components/ui/checkbox"
 import Swal from "sweetalert2"
+import { parseApiError } from "@/lib/api/errors"
 import {
   Calendar,
   ClipboardCopy,
@@ -94,6 +97,7 @@ export type CreateFormValues = {
 }
 
 export type EditFormValues = {
+  motivo: string
   capacidad_total: number
 }
 
@@ -142,6 +146,7 @@ export default function TokensPage() {
 
   // ── Filters ──────────────────────────────────────────────
   const [busqueda, setBusqueda] = useState("")
+  const [incluirPasados, setIncluirPasados] = useState(false)
   const [viajeFilter, setViajeFilter] = useState<string>("todos")
 
   // ── Dialog state ─────────────────────────────────────────
@@ -154,7 +159,7 @@ export default function TokensPage() {
     setStatus("loading")
     setErrorMsg("")
     try {
-      const res = await fetch(`${API_URL}/api/tokens`, {
+      const res = await fetch(`${API_URL}/api/tokens?incluir_pasados=${incluirPasados}&incluir_cancelados=${incluirPasados}`, {
         headers: getAuthHeaders(),
       })
       if (res.status === 401) {
@@ -170,7 +175,7 @@ export default function TokensPage() {
       setErrorMsg(err?.message ?? "Error de conexión")
       setStatus("error")
     }
-  }, [])
+  }, [incluirPasados])
 
   // ── Fetch viajes (solo activos para el select del form) ──
   const fetchViajes = useCallback(async () => {
@@ -181,7 +186,7 @@ export default function TokensPage() {
       if (res.ok) {
         const data = await res.json()
         const viajesActivos = data
-          .filter((v: any) => v.estado !== "cancelado")
+          .filter((v: any) => v.admite_ventas === true)
           .map((v: any) => ({ id: v.id, nombre: v.nombre }))
         setViajes(viajesActivos)
       }
@@ -192,8 +197,9 @@ export default function TokensPage() {
 
   useEffect(() => {
     fetchTokens()
-    fetchViajes()
-  }, [fetchTokens, fetchViajes])
+  }, [fetchTokens])
+
+  useEffect(() => { fetchViajes() }, [fetchViajes])
 
   useEffect(() => {
     if (status === "error" && errorMsg.includes("Sesión expirada")) {
@@ -251,15 +257,14 @@ export default function TokensPage() {
       })
 
       if (!res.ok) {
-        const body = await res.json().catch(() => null)
-        throw new Error(body?.detail ?? "Error al crear el token")
+        throw new Error(await parseApiError(res))
       }
 
       const data = await res.json()
 
       Swal.fire({
         title: "Token creado",
-        html: `Código generado: <strong class="font-mono text-lg">${data.token.codigo}</strong>`,
+        html: `Código generado: <strong class="font-mono text-lg">${escapeHtml(data.token.codigo)}</strong>`,
         icon: "success",
         confirmButtonColor: "#171717",
       })
@@ -289,8 +294,7 @@ export default function TokensPage() {
       })
 
       if (!res.ok) {
-        const body = await res.json().catch(() => null)
-        throw new Error(body?.detail ?? "Error al actualizar")
+        throw new Error(await parseApiError(res))
       }
 
       Swal.fire({
@@ -316,16 +320,19 @@ export default function TokensPage() {
 
   async function handleDelete(token: Token) {
     const result = await Swal.fire({
-      title: `¿Eliminar token "${token.codigo}"?`,
+      titleText: `¿Cancelar compromiso del token "${token.codigo}"?`,
       text:
         token.capacidad_usada > 0
-          ? `Este token tiene ${token.capacidad_usada} ticket(s) emitido(s) y no se puede eliminar.`
-          : "Esta acción no se puede deshacer.",
+          ? `Este token tiene ${token.capacidad_usada} ticket(s) emitido(s) vigente(s); cancélalos primero.`
+          : "Libera la capacidad comercial. El token y los tiquetes anteriores se conservan para auditoría. Si pertenece a un abono, cancélalo desde ese plan.",
       icon: token.capacidad_usada > 0 ? "error" : "warning",
+      input: "textarea",
+      inputLabel: "Motivo de la cancelación definitiva",
+      inputValidator: value => !value || value.trim().length < 10 || value.length > 500 ? "Escribe entre 10 y 500 caracteres." : undefined,
       showCancelButton: true,
       confirmButtonColor: "#dc2626",
       cancelButtonColor: "#171717",
-      confirmButtonText: "Sí, eliminar",
+      confirmButtonText: "Cancelar compromiso",
       cancelButtonText: "Cancelar",
       showConfirmButton: token.capacidad_usada === 0,
     })
@@ -336,16 +343,16 @@ export default function TokensPage() {
       const res = await fetch(`${API_URL}/api/tokens/${token.id}`, {
         method: "DELETE",
         headers: getAuthHeaders(),
+        body: JSON.stringify({ motivo: String(result.value).trim() }),
       })
 
       if (!res.ok && res.status !== 204) {
-        const body = await res.json().catch(() => null)
-        throw new Error(body?.detail ?? "No se pudo eliminar.")
+        throw new Error(await parseApiError(res))
       }
 
       Swal.fire({
-        title: "Eliminado",
-        text: `Token "${token.codigo}" eliminado del sistema.`,
+        title: "Compromiso cancelado",
+        text: `Token "${token.codigo}" cancelado; su historial se conserva.`,
         icon: "success",
         confirmButtonColor: "#171717",
       })
@@ -419,6 +426,7 @@ export default function TokensPage() {
         />
       </div>
 
+      <label className="my-3 flex items-center gap-2 text-sm text-muted-foreground"><Checkbox checked={incluirPasados} onCheckedChange={v=>setIncluirPasados(v===true)} />Ver histórico (incluye cancelaciones)</label>
       {/* ── Filters ── */}
       <div className="mt-4 flex flex-col gap-3 rounded-2xl border border-border/70 bg-card p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-wrap items-center gap-2">
@@ -663,7 +671,7 @@ export default function TokensPage() {
                               className="text-destructive focus:text-destructive"
                             >
                               <Trash2 className="mr-2 h-4 w-4" />
-                              Eliminar
+                              Cancelar compromiso
                             </DropdownMenuItem>
                           </DropdownMenuContent>
                         </DropdownMenu>

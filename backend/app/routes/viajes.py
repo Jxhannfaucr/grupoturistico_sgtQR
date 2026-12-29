@@ -1,9 +1,16 @@
+from app.services.visibilidad_service import filtro_visible, visible_administracion, admite_ventas
+from app.core.config import ZONA_LOCAL
 import uuid
+from html import escape
+from app.models.inventario import EmisionOperacion
+from app.services.capacidad_service import audit, cancelar_viaje
+from app.schemas.abono import CancelacionCompromiso
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload, object_session
+from sqlalchemy import func
 from typing import List, Optional
 from datetime import datetime, timezone, timedelta
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, Field
 
 # pdfs
 import io
@@ -21,7 +28,10 @@ from app.models.asiento import Asiento, EstadoAsiento
 from app.models.ticket import Ticket
 from app.models.asientos_bloqueados import AsientoBloqueado
 from app.schemas.viaje import ViajeCreate, ViajeUpdate
-from app.routes.auth import get_current_user
+from app.schemas.ticket import ReservarRequest, ReservarAsientoItem
+from app.services.ticket_service import reservar_asientos, unavailable_numbers
+from app.services.capacidad_service import atomic, lock_trip, snapshot, snapshots
+from app.routes.auth import get_current_user, require_admin, require_operator
 
 # envio mails
 from fastapi import BackgroundTasks
@@ -31,29 +41,26 @@ router = APIRouter(prefix="/viajes", tags=["viajes"])
 
 # ─── SCHEMAS LOCALES ────────────────────────────────────────
 class BloqueoRequest(BaseModel):
-    numero_asiento: str
-    session_id: str
+    numero_asiento: str = Field(..., min_length=1, max_length=20)
+    session_id: str = Field(..., min_length=1, max_length=100)
 
-class PasajeroReserva(BaseModel):
-    numero_asiento: str
-    nombre_pasajero: str
-    punto_abordaje_pasajero: str
-    email_pasajero: Optional[str] = None
-    telefono_pasajero: Optional[str] = None
+class PasajeroReserva(ReservarAsientoItem):
+    pass
 
 class ReservaRequestFinal(BaseModel):
+    operacion_id: str = Field(..., min_length=16, max_length=80)
     token: str
-    session_id: str
-    asientos: List[PasajeroReserva]
+    session_id: str = Field(..., min_length=1, max_length=100)
+    asientos: List[PasajeroReserva] = Field(..., min_length=1)
 
 # ─── ENDPOINTS ADMINISTRATIVOS ───────────────────────────────
 @router.post("/", status_code=201)
 def crear_viaje(
     viaje_data: ViajeCreate,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(require_admin)
 ):
-    bus = db.query(Bus).filter(Bus.id == viaje_data.bus_id).first()
+    bus = db.query(Bus).filter(Bus.id == viaje_data.bus_id).with_for_update().first()
     if not bus:
         raise HTTPException(status_code=404, detail="El bus seleccionado no existe")
     
@@ -103,10 +110,11 @@ def obtener_viajes(
     fecha: Optional[str] = Query(None),
     bus_id: Optional[int] = Query(None),
     estado: Optional[str] = Query(None),
+    incluir_pasados: bool = Query(False),
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(require_admin)
 ):
-    query = db.query(Viaje)
+    query = db.query(Viaje).options(joinedload(Viaje.bus))
     
     if fecha:
         fecha_filter = datetime.strptime(fecha, "%Y-%m-%d")
@@ -116,18 +124,22 @@ def obtener_viajes(
         query = query.filter(Viaje.bus_id == bus_id)
     
     if estado == "proximos":
-        query = query.filter(Viaje.fecha_salida >= datetime.now(timezone.utc))
+        query = query.filter(Viaje.fecha_salida >= datetime.now(ZONA_LOCAL).replace(tzinfo=None), Viaje.estado == "activo", Viaje.fecha_finalizacion.is_(None))
     elif estado == "pasados":
-        query = query.filter(Viaje.fecha_salida < datetime.now(timezone.utc))
+        query = query.filter(Viaje.fecha_salida < datetime.now(ZONA_LOCAL).replace(tzinfo=None))
     
+    if estado not in ("proximos","pasados") and not incluir_pasados:
+        query = query.filter(filtro_visible())
     viajes = query.order_by(Viaje.fecha_salida.desc()).all()
-    return [formatear_viaje(v) for v in viajes]
+    inventory = snapshots(db, [v.id for v in viajes])
+    tokens = dict(db.query(Token.viaje_id, func.count(Token.id)).filter(Token.viaje_id.in_([v.id for v in viajes])).group_by(Token.viaje_id).all())
+    return [formatear_viaje(v, inventory[v.id], tokens.get(v.id,0)) for v in viajes]
 
 @router.get("/{viaje_id}")
 def obtener_viaje(
     viaje_id: int,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(require_admin)
 ):
     viaje = db.query(Viaje).filter(Viaje.id == viaje_id).first()
     if not viaje:
@@ -139,21 +151,23 @@ def actualizar_viaje(
     viaje_id: int,
     viaje_data: ViajeUpdate,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(require_admin)
 ):
-    viaje = db.query(Viaje).filter(Viaje.id == viaje_id).first()
-    if not viaje:
-        raise HTTPException(status_code=404, detail="Viaje no encontrado")
+    viaje = lock_trip(db, viaje_id, require_open=False)
     
     if viaje_data.bus_id and viaje_data.bus_id != viaje.bus_id:
+        if snapshot(db, viaje_id).comprometidos or db.query(Ticket).join(Asiento).filter(Asiento.viaje_id == viaje_id).first():
+            raise HTTPException(409, "El viaje tiene compromisos o historial; requiere conciliación antes de cambiar bus.")
         tickets = db.query(Ticket).join(Asiento).filter(Asiento.viaje_id == viaje_id).count()
-        if tickets > 0:
+        if tickets > 0 or db.query(Token).filter(Token.viaje_id == viaje_id).first() or db.query(Viaje).filter(Viaje.id == viaje_id).one().abonos:
             raise HTTPException(status_code=400, detail="No se puede cambiar el bus porque ya hay tickets emitidos")
         
-        bus = db.query(Bus).filter(Bus.id == viaje_data.bus_id).first()
+        bus = db.query(Bus).filter(Bus.id == viaje_data.bus_id).with_for_update().first()
         if not bus:
             raise HTTPException(status_code=404, detail="Bus no encontrado")
         
+        db.query(AsientoBloqueado).filter(AsientoBloqueado.viaje_id == viaje_id).delete(synchronize_session=False)
+        audit(db, viaje_id, "cambiar_bus", "Cambio de bus sin compromisos ni historial", anterior=viaje.bus_id, nuevo=bus.id)
         db.query(Asiento).filter(Asiento.viaje_id == viaje_id).delete()
         for i in range(1, bus.capacidad_total + 1):
             db.add(Asiento(viaje_id=viaje_id, numero=str(i), estado="disponible"))
@@ -181,47 +195,30 @@ def actualizar_viaje(
 @router.delete("/{viaje_id}")
 def eliminar_viaje(
     viaje_id: int,
+    data: CancelacionCompromiso,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(require_admin)
 ):
-    viaje = db.query(Viaje).filter(Viaje.id == viaje_id).first()
-    if not viaje:
-        raise HTTPException(status_code=404, detail="Viaje no encontrado")
-    
-    tickets = db.query(Ticket).join(Asiento).filter(Asiento.viaje_id == viaje_id).count()
-    if tickets > 0:
-        viaje.estado = "cancelado"
-        db.commit()
-        return {
-            "message": f"El viaje tiene {tickets} tickets vendidos. Marcado como CANCELADO.",
-            "accion": "soft_delete",
-            "estado_actual": "cancelado"
-        }
-    
-    from app.models.token import Token
-    db.query(Token).filter(Token.viaje_id == viaje_id).delete(synchronize_session=False)
-    db.query(Asiento).filter(Asiento.viaje_id == viaje_id).delete(synchronize_session=False)
-    db.delete(viaje)
-    db.commit()
-    return {"message": "Viaje eliminado físicamente exitosamente.", "accion": "hard_delete"}
+    return cancelar_viaje(db, viaje_id, data.motivo)
 
 @router.get("/{viaje_id}/asientos-admin")
 def obtener_asientos_admin(
     viaje_id: int, 
     db: Session = Depends(get_db), 
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(require_admin)
 ):
     """Devuelve el mapa de asientos con la información detallada del pasajero para uso logístico."""
     viaje = db.query(Viaje).filter(Viaje.id == viaje_id).first()
     if not viaje:
         raise HTTPException(status_code=404, detail="Viaje no encontrado")
     
+    inventory = snapshot(db, viaje_id)
     asientos_db = db.query(Asiento).filter(Asiento.viaje_id == viaje_id).all()
     
     # Obtenemos solo los tickets válidos o escaneados (ignoramos cancelados)
-    tickets_db = db.query(Ticket).join(Asiento).filter(
+    tickets_db = db.query(Ticket).options(joinedload(Ticket.token)).join(Asiento).filter(
         Asiento.viaje_id == viaje_id,
-        Ticket.estado != "cancelado"
+        Ticket.estado.is_distinct_from("cancelado")
     ).all()
     
     tickets_map = {t.asiento_id: t for t in tickets_db}
@@ -249,6 +246,12 @@ def obtener_asientos_admin(
         "precio": float(viaje.precio) if viaje.precio else 0.0,
         "total_asientos": total_asientos,
         "tipo_plantilla": tipo_plantilla,
+        "capacidad_comercial": {"total": inventory.capacidad, "emitidos": inventory.vendidos,
+          "fisicamente_libres": inventory.fisicamente_libres, "pendientes_lotes": inventory.pendientes_lotes,
+          "pendientes_abonos": inventory.pendientes_abonos, "comprometidos": inventory.comprometidos,
+          "disponibles_venta": min(inventory.disponibles, inventory.fisicamente_libres) if admite_ventas(viaje) else 0,
+          "incidencias": len(inventory.incidencias)},
+        "estado_viaje": viaje.estado,
         "mapa": resultado
     }
 
@@ -257,14 +260,15 @@ def obtener_asientos_admin(
 def exportar_pasajeros_pdf(
     viaje_id: int,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(require_admin)
 ):
     """Genera y descarga un archivo PDF con el manifiesto de pasajeros del viaje."""
     viaje = db.query(Viaje).filter(Viaje.id == viaje_id).first()
     if not viaje:
         raise HTTPException(status_code=404, detail="Viaje no encontrado")
     
-    tickets = db.query(Ticket).join(Asiento).filter(Asiento.viaje_id == viaje_id).all()
+    tickets = db.query(Ticket).join(Asiento).filter(
+        Asiento.viaje_id == viaje_id, Ticket.estado.is_distinct_from("cancelado")).all()
     if not tickets:
         raise HTTPException(status_code=400, detail="No hay pasajeros registrados en este viaje aún.")
 
@@ -296,7 +300,7 @@ def exportar_pasajeros_pdf(
     <body>
         <h1>Manifiesto de Pasajeros</h1>
         <div class="subtitle">
-            <strong>Viaje:</strong> {viaje.nombre} | 
+            <strong>Viaje:</strong> {escape(viaje.nombre)} |
             <strong>Fecha:</strong> {fecha_str} a las {hora_str}
         </div>
         <table>
@@ -319,7 +323,7 @@ def exportar_pasajeros_pdf(
         row_class = "row-alt" if idx % 2 != 0 else ""
         
         # Intervención: Forzar salto de línea en correos largos para xhtml2pdf
-        email_raw = t.email_pasajero or '-'
+        email_raw = escape(t.email_pasajero or "") or '-'
         if email_raw != '-':
             # Divide el string cada 20 caracteres y lo une con un <br/>
             email_format = "<br/>".join([email_raw[i:i+20] for i in range(0, len(email_raw), 20)])
@@ -329,11 +333,11 @@ def exportar_pasajeros_pdf(
         html_content += f"""
                 <tr class="{row_class}">
                     <td style="text-align: center;"><strong>{t.asiento.numero}</strong></td>
-                    <td>{t.nombre_pasajero}</td>
+                    <td>{escape(t.nombre_pasajero)}</td>
                     <td>{email_format}</td>
-                    <td>{t.telefono_pasajero or '-'}</td>
-                    <td>{t.punto_abordaje_pasajero or '-'}</td>
-                    <td>{estado_val.upper()}</td>
+                    <td>{escape(t.telefono_pasajero or '-')}</td>
+                    <td>{escape(t.punto_abordaje_pasajero or '-')}</td>
+                    <td>{escape(estado_val.upper())}</td>
                 </tr>
         """
         
@@ -374,29 +378,14 @@ def obtener_viaje_publico(
     if not viaje:
         raise HTTPException(status_code=404, detail="El enlace no es válido.")
     
-    # 1. Limpieza Pasiva
-    db.query(AsientoBloqueado).filter(AsientoBloqueado.expira_en < datetime.now(timezone.utc)).delete()
-    db.commit()
+    if not admite_ventas(viaje): raise HTTPException(409, "El viaje no admite reservas.")
+    occupied = unavailable_numbers(db, viaje_id, session_id)
+    from app.models.asientos_bloqueados import AsientoBloqueado
+    mis_asientos = [h.numero_asiento for h in db.query(AsientoBloqueado).filter(
+        AsientoBloqueado.viaje_id == viaje_id, AsientoBloqueado.session_id == session_id,
+        AsientoBloqueado.expira_en > datetime.now(timezone.utc))] if session_id else []
+    ocupados_por_otros = sorted(occupied)
 
-    # 2. Vendidos definitivos
-    vendidos_query = db.query(Asiento.numero).filter(
-        Asiento.viaje_id == viaje_id,
-        Asiento.estado == "reservado"
-    ).all()
-    
-    # 3. Bloqueos temporales totales
-    bloqueos_query = db.query(AsientoBloqueado).filter(AsientoBloqueado.viaje_id == viaje_id).all()
-
-    ocupados_por_otros = [str(a[0]) for a in vendidos_query]
-    mis_asientos = []
-
-    # 4. Segregación de estado
-    for bloqueo in bloqueos_query:
-        if session_id and bloqueo.session_id == session_id:
-            mis_asientos.append(bloqueo.numero_asiento)
-        else:
-            ocupados_por_otros.append(bloqueo.numero_asiento)
-            
     total_asientos = viaje.bus.capacidad_total if viaje.bus else 0
     tipo_plantilla = viaje.bus.tipo_plantilla if viaje.bus and hasattr(viaje.bus, 'tipo_plantilla') else "2x2_estandar"
     
@@ -414,145 +403,79 @@ def obtener_viaje_publico(
     }
 
 @router.post("/{viaje_id}/bloquear-asiento")
-async def bloquear_asiento(viaje_id: int, req: BloqueoRequest, db: Session = Depends(get_db)):
-    db.query(AsientoBloqueado).filter(AsientoBloqueado.expira_en < datetime.now(timezone.utc)).delete()
-    
-    bloqueo_activo = db.query(AsientoBloqueado).filter(
-        AsientoBloqueado.viaje_id == viaje_id,
-        AsientoBloqueado.numero_asiento == req.numero_asiento
-    ).first()
+def bloquear_asiento(viaje_id: int, req: BloqueoRequest, db: Session = Depends(get_db)):
+    return _bloquear(db, viaje_id, req)
 
-    if bloqueo_activo:
-        if bloqueo_activo.session_id == req.session_id:
-            bloqueo_activo.expira_en = datetime.now(timezone.utc) + timedelta(minutes=5)
-            db.commit()
-            return {"status": "success"}
-        raise HTTPException(status_code=409, detail="El asiento acaba de ser tomado por otra persona.")
 
-    nuevo_bloqueo = AsientoBloqueado(
-        viaje_id=viaje_id,
-        numero_asiento=req.numero_asiento,
-        session_id=req.session_id,
-        expira_en=datetime.now(timezone.utc) + timedelta(minutes=5)
-    )
-    db.add(nuevo_bloqueo)
-    db.commit()
+@atomic
+def _bloquear(db, viaje_id, req):
+    lock_trip(db, viaje_id)
+    seat = db.query(Asiento).filter(Asiento.viaje_id == viaje_id, Asiento.numero == req.numero_asiento).with_for_update().first()
+    if not seat: raise HTTPException(404, "Asiento no encontrado.")
+    if req.numero_asiento in unavailable_numbers(db, viaje_id, req.session_id):
+        raise HTTPException(409, "El asiento ya no está disponible.")
+    hold = db.query(AsientoBloqueado).filter(AsientoBloqueado.viaje_id == viaje_id, AsientoBloqueado.numero_asiento == req.numero_asiento).first()
+    if hold is None:
+        hold = AsientoBloqueado(viaje_id=viaje_id, numero_asiento=req.numero_asiento, session_id=req.session_id)
+        db.add(hold)
+    hold.session_id = req.session_id
+    hold.expira_en = datetime.now(timezone.utc) + timedelta(minutes=5)
     return {"status": "success"}
+
 
 @router.delete("/{viaje_id}/liberar-asiento")
-async def liberar_asiento(viaje_id: int, req: BloqueoRequest, db: Session = Depends(get_db)):
-    db.query(AsientoBloqueado).filter(
-        AsientoBloqueado.viaje_id == viaje_id,
-        AsientoBloqueado.numero_asiento == req.numero_asiento,
-        AsientoBloqueado.session_id == req.session_id
-    ).delete()
-    db.commit()
+def liberar_asiento(viaje_id: int, req: BloqueoRequest, db: Session = Depends(get_db)):
+    return _liberar(db, viaje_id, req)
+
+
+@atomic
+def _liberar(db, viaje_id, req):
+    lock_trip(db, viaje_id, require_open=False)
+    db.query(AsientoBloqueado).filter(AsientoBloqueado.viaje_id == viaje_id,
+        AsientoBloqueado.numero_asiento == req.numero_asiento, AsientoBloqueado.session_id == req.session_id).delete()
     return {"status": "success"}
 
-# ─── ENDPOINT DE CHECKOUT (RESERVA FINAL) ─────────────────────
+
 @router.post("/{viaje_id}/reservar")
-async def confirmar_reserva(viaje_id: int, req: ReservaRequestFinal, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
-    viaje = db.query(Viaje).filter(Viaje.id == viaje_id).first()
-    if not viaje:
-        raise HTTPException(status_code=404, detail="Viaje no encontrado.")
-
-    # 1. Buscar el Token
-    token_db = db.query(Token).filter(Token.codigo == req.token, Token.viaje_id == viaje_id).first()
-    if not token_db:
-        raise HTTPException(status_code=401, detail="Token inválido o no pertenece a este viaje.")
-
-    # ─── NUEVA LÓGICA: VALIDACIÓN DE CAPACIDAD ───
-    cantidad_pedida = len(req.asientos)
-    capacidad_restante = token_db.capacidad_total - token_db.capacidad_usada
-    
-    if cantidad_pedida > capacidad_restante:
-        raise HTTPException(
-            status_code=400, 
-            detail=f"El token solo tiene {capacidad_restante} usos disponibles, pero se solicitaron {cantidad_pedida} asientos."
-        )
-    # ───────────────────────────────────────────────
-
-    asientos_pedidos = [p.numero_asiento for p in req.asientos]
-
-    bloqueos = db.query(AsientoBloqueado).filter(
-        AsientoBloqueado.viaje_id == viaje_id,
-        AsientoBloqueado.numero_asiento.in_(asientos_pedidos),
-        AsientoBloqueado.session_id == req.session_id
-    ).all()
-
-    if len(bloqueos) != len(asientos_pedidos):
-        raise HTTPException(
-            status_code=400, 
-            detail="Inconsistencia de sesión. Algunos asientos expiraron o fueron tomados. Refresque la página."
-        )
-
+def confirmar_reserva(viaje_id: int, req: ReservaRequestFinal, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    # Mismo servicio para los dos checkouts. No confirmar ni enviar errores SQL aquí.
+    token = db.query(Token).filter(Token.codigo == req.token, Token.viaje_id == viaje_id).first()
+    if not token: raise HTTPException(404, "Autorización no válida para este viaje.")
+    data = ReservarRequest(asientos=[p.model_dump() for p in req.asientos], session_id=req.session_id, operacion_id=req.operacion_id)
+    result = reservar_asientos(db, req.token, data, require_hold=True)
+    # La reserva ya está confirmada. Fallos de notificación nunca cambian su resultado.
     try:
-        tickets_generados = []
-
-        for pasajero in req.asientos:
-            asiento_db = db.query(Asiento).filter(
-                Asiento.viaje_id == viaje_id, 
-                Asiento.numero == pasajero.numero_asiento
-            ).first()
-
-            if not asiento_db:
-                raise ValueError(f"El asiento {pasajero.numero_asiento} no existe.")
-
-            asiento_db.estado = "reservado"
-            hash_qr = str(uuid.uuid4())
-
-            nuevo_ticket = Ticket(
-                asiento_id=asiento_db.id,
-                token_id=token_db.id,
-                nombre_pasajero=pasajero.nombre_pasajero,
-                email_pasajero=pasajero.email_pasajero,
-                qr_hash=hash_qr,
-                estado="valido",
-                punto_abordaje_pasajero=pasajero.punto_abordaje_pasajero,
-                telefono_pasajero=pasajero.telefono_pasajero
-            )
-            db.add(nuevo_ticket)
-            tickets_generados.append(hash_qr)
-
-        db.query(AsientoBloqueado).filter(
-            AsientoBloqueado.viaje_id == viaje_id,
-            AsientoBloqueado.session_id == req.session_id
-        ).delete()
-
-        # ─── NUEVA LÓGICA: ACTUALIZAR EL TOKEN ───
-        # Sumamos los asientos que acabamos de usar a la capacidad consumida del token
-        token_db.capacidad_usada += cantidad_pedida
-        # ───────────────────────────────────────────
-
-        db.commit()
-
-        # ─── LANZAR CORREO EN SEGUNDO PLANO ───
-        email_comprador = next((p.email_pasajero for p in req.asientos if p.email_pasajero), None)
-        
-        if email_comprador:
-            tickets_creados = db.query(Ticket).filter(Ticket.qr_hash.in_(tickets_generados)).all()
-            background_tasks.add_task(enviar_tiquetes_async, email_comprador, viaje, tickets_creados)
-
-        return {
-            "status": "success", 
-            "message": "Reserva confirmada exitosamente.",
-            "hashes": tickets_generados
-        }
-
-    except Exception as e:
-        db.rollback() 
-        raise HTTPException(status_code=500, detail=f"Error interno: {str(e)}")
+        tickets = db.query(Ticket).filter(Ticket.id.in_([t.ticket_id for t in result.tickets])).all()
+        email = next((t.email_pasajero for t in tickets if t.email_pasajero), None)
+        send = bool(email)
+        if email and req.operacion_id:
+            claimed = db.query(EmisionOperacion).filter_by(token_id=token.id, operacion_id=req.operacion_id, notificacion_reclamada=False).update({"notificacion_reclamada": True})
+            db.commit()
+            send = bool(claimed)
+        if send:
+            background_tasks.add_task(enviar_tiquetes_async, email, token.viaje, tickets)
+    except Exception:
+        db.rollback()
+    return {"status": "success", "message": "Reserva confirmada.", "hashes": [t.qr_hash for t in result.tickets]}
 
 
 # ─── ESTADÍSTICAS Y HELPERS ──────────────────────────────────
+@router.get("/{viaje_id}/capacidad")
+def capacidad_viaje(viaje_id: int, db: Session = Depends(get_db), current_user: dict = Depends(require_admin)):
+    from dataclasses import asdict
+    if not db.get(Viaje, viaje_id): raise HTTPException(404, "Viaje no encontrado.")
+    state = snapshot(db, viaje_id)
+    return {**asdict(state), "disponibles": state.disponibles, "pendientes": state.pendientes}
+
+
 @router.get("/{viaje_id}/stats")
-def stats_viaje(viaje_id: int, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+def stats_viaje(viaje_id: int, db: Session = Depends(get_db), current_user: dict = Depends(require_admin)):
     viaje = db.query(Viaje).filter(Viaje.id == viaje_id).first()
     if not viaje: raise HTTPException(status_code=404, detail="Viaje no encontrado")
     
     total = db.query(Asiento).filter(Asiento.viaje_id == viaje_id).count()
-    disponibles = db.query(Asiento).filter(Asiento.viaje_id == viaje_id, Asiento.estado == "disponible").count()
-    reservados = db.query(Asiento).filter(Asiento.viaje_id == viaje_id, Asiento.estado == "reservado").count()
+    disponibles = total - len(unavailable_numbers(db, viaje_id))
+    reservados = snapshot(db, viaje_id).vendidos
     validados = db.query(Ticket).join(Asiento).filter(Asiento.viaje_id == viaje_id, Ticket.estado == "valido").count()
     escaneados = db.query(Ticket).join(Asiento).filter(Asiento.viaje_id == viaje_id, Ticket.estado == "escaneado").count()
     
@@ -565,8 +488,9 @@ def stats_viaje(viaje_id: int, db: Session = Depends(get_db), current_user: dict
         "porcentaje_ocupacion": round((reservados / total * 100), 1) if total > 0 else 0
     }
 
-def formatear_viaje(viaje: Viaje) -> dict:
-    asientos_vendidos = len([a for a in viaje.asientos if getattr(a, "estado", "") == "reservado"])
+def formatear_viaje(viaje: Viaje, inventory=None, token_count=None) -> dict:
+    if inventory is None: inventory = snapshot(object_session(viaje), viaje.id)
+    asientos_vendidos = inventory.vendidos
     return {
         "id": viaje.id,
         "nombre": viaje.nombre,
@@ -582,30 +506,44 @@ def formatear_viaje(viaje: Viaje) -> dict:
         } if viaje.bus else None,
         "creado_por": viaje.creado_por,
         "creado_en": viaje.creado_en.isoformat() if viaje.creado_en else None,
-        "tokens_count": len(viaje.tokens) if viaje.tokens else 0,
-        "asientos_count": len(viaje.asientos) if viaje.asientos else 0,
+        "tokens_count": token_count if token_count is not None else len(viaje.tokens),
+        "asientos_count": inventory.capacidad,
         "asientos_vendidos_count": asientos_vendidos,
+        "fecha_finalizacion": viaje.fecha_finalizacion.isoformat() if viaje.fecha_finalizacion else None,
+        "admite_ventas": admite_ventas(viaje),
+        "visible_administracion": visible_administracion(viaje),
         "estado": getattr(viaje, "estado", "activo")
     }
 
-# ENDPOINT GENERACION DE PDF
+class PdfTiquetesRequest(BaseModel):
+    hashes: List[str] = Field(..., min_length=1, max_length=200)
+
+
+@router.post("/{viaje_id}/descargar-pdf")
+def descargar_pdf_publico(viaje_id: int, data: PdfTiquetesRequest, db: Session = Depends(get_db)):
+    viaje = db.get(Viaje, viaje_id)
+    if not viaje or viaje.estado != "activo" or viaje.fecha_finalizacion is not None: raise HTTPException(409, "El viaje no admite emisión de documentos.")
+    if len(set(data.hashes)) != len(data.hashes): raise HTTPException(422, "Solicitud inválida.")
+    tickets = db.query(Ticket).join(Asiento).join(Token, Ticket.token_id == Token.id).filter(
+        Asiento.viaje_id == viaje_id, Token.viaje_id == viaje_id, Token.cancelado_en.is_(None),
+        Ticket.qr_hash.in_(data.hashes), Ticket.estado.is_distinct_from("cancelado")).order_by(Ticket.id).all()
+    if len(tickets) != len(data.hashes): raise HTTPException(404, "No se encontraron los tiquetes autorizados.")
+    return _render_pdf(viaje, tickets)
+
+
 @router.get("/{viaje_id}/descargar-pdf")
-async def descargar_pdf(viaje_id: int, asientos: str, db: Session = Depends(get_db)):
-    viaje = db.query(Viaje).filter(Viaje.id == viaje_id).first()
-    if not viaje:
-        raise HTTPException(status_code=404, detail="Viaje no encontrado.")
+def descargar_pdf(viaje_id: int, asientos: str, db: Session = Depends(get_db), current_user: dict = Depends(require_admin)):
+    viaje = db.get(Viaje, viaje_id)
+    if not viaje: raise HTTPException(404, "Viaje no encontrado.")
+    tickets = db.query(Ticket).join(Asiento).filter(Asiento.viaje_id == viaje_id,
+        Asiento.numero.in_(asientos.split(",")), Ticket.estado.is_distinct_from("cancelado")).all()
+    if not tickets: raise HTTPException(404, "No se encontraron los tiquetes solicitados.")
+    return _render_pdf(viaje, tickets)
 
-    # 1. Buscar los tickets reales correspondientes a esos asientos
-    lista_asientos = asientos.split(",")
-    tickets_db = db.query(Ticket).join(Asiento).filter(
-        Asiento.viaje_id == viaje_id,
-        Asiento.numero.in_(lista_asientos)
-    ).all()
 
-    if not tickets_db:
-        raise HTTPException(status_code=404, detail="No se encontraron los tiquetes solicitados.")
-
-    # 2. Preparar los datos e inyectar el QR en Base64
+def _render_pdf(viaje, tickets_db):
+    viaje_id = viaje.id
+    # Preparar únicamente los tiquetes autorizados e inyectar el QR en Base64
     tickets_data = []
     for t in tickets_db:
         # Generar código QR
@@ -627,7 +565,7 @@ async def descargar_pdf(viaje_id: int, asientos: str, db: Session = Depends(get_
         })
 
     # 3. Cargar la plantilla HTML con Jinja2
-    env = Environment(loader=FileSystemLoader("app/templates"))
+    env = Environment(loader=FileSystemLoader("app/templates"), autoescape=True)
     template = env.get_template("tiquete.html")
     
     # Formatear fechas de forma segura

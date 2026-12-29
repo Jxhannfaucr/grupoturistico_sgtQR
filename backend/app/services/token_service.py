@@ -1,3 +1,5 @@
+from app.services.visibilidad_service import filtro_visible
+from app.core.config import ZONA_LOCAL
 # app/services/token_service.py
 import uuid
 from sqlalchemy.orm import Session
@@ -6,28 +8,33 @@ from fastapi import HTTPException, status
 from app.models.token import Token
 from app.models.viaje import Viaje
 from app.models.asiento import Asiento
+from app.models.ticket import Ticket
+from app.models.abono import AbonoPlan, EstadoAbonoPlan
+from app.services.capacidad_service import atomic, lock_trip, require_growth, snapshot, audit
 from app.schemas.token import TokenCreate, TokenUpdate
 
 from datetime import datetime, timezone
 
 
 def generar_codigo() -> str:
-    """Genera un código único para el lote (8 caracteres hex en mayúscula)."""
-    return uuid.uuid4().hex[:8].upper()
+    """Código de acceso independiente; no se recicla al cancelar."""
+    return uuid.uuid4().hex.upper()
 
 
-def listar_tokens(db: Session, viaje_id: int | None = None, incluir_pasados: bool = False) -> list[Token]:
+def listar_tokens(db: Session, viaje_id: int | None = None, incluir_pasados: bool = False, incluir_cancelados: bool = False) -> list[Token]:
     """Devuelve todos los tokens, ocultando por defecto los de viajes finalizados o cancelados."""
     # Unimos con Viaje para poder evaluar la fecha de salida
     query = db.query(Token).join(Viaje)
     
+    if not incluir_cancelados:
+        query = query.filter(Token.cancelado_en.is_(None))
     if viaje_id:
         query = query.filter(Token.viaje_id == viaje_id)
         
     if not incluir_pasados:
         query = query.filter(
             Viaje.estado != "cancelado",
-            Viaje.fecha_salida >= datetime.now(timezone.utc)
+            filtro_visible()
         )
         
     return query.order_by(Token.creado_en.desc()).all()
@@ -55,123 +62,66 @@ def obtener_token_por_codigo(db: Session, codigo: str) -> Token:
     return token
 
 
-def crear_token(db: Session, data: TokenCreate, user_id: int | None = None) -> Token:
-    """
-    Crea un nuevo lote para un viaje.
-    Valida que:
-      - El viaje exista.
-      - La capacidad solicitada no exceda los asientos disponibles del viaje.
-    """
-    viaje = db.query(Viaje).filter(Viaje.id == data.viaje_id).first()
-    if not viaje:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="El viaje seleccionado no existe.",
-        )
-
-    tokens_existentes = (
-        db.query(Token)
-        .filter(Token.viaje_id == data.viaje_id)
-        .all()
-    )
-    capacidad_comprometida = sum(t.capacidad_total for t in tokens_existentes)
-    total_asientos = (
-        db.query(Asiento).filter(Asiento.viaje_id == data.viaje_id).count()
-    )
-    disponible = total_asientos - capacidad_comprometida
-
-    if data.capacidad_total > disponible:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Capacidad excedida. Solo quedan {disponible} asientos sin asignar a lotes.",
-        )
-
-    for _ in range(5):
-        codigo = generar_codigo()
-        existe = db.query(Token).filter(Token.codigo == codigo).first()
-        if not existe:
-            break
-    else:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="No se pudo generar un código único. Intente de nuevo.",
-        )
-
-    token = Token(
-        viaje_id=data.viaje_id,
-        codigo=codigo,
-        capacidad_total=data.capacidad_total,
-        capacidad_usada=0,
-        cliente=data.cliente,
-        creado_por=user_id,
-    )
-
+def nuevo_token(db, viaje_id, cantidad, cliente, user_id=None):
+    """Helper interno: no valida un segundo compromiso ni confirma transacciones."""
+    token = Token(viaje_id=viaje_id, codigo=generar_codigo(),
+                  capacidad_total=cantidad, capacidad_usada=0, cliente=cliente, creado_por=user_id)
     db.add(token)
-    db.commit()
-    db.refresh(token)
+    db.flush()
     return token
 
 
+@atomic
+def crear_token(db: Session, data: TokenCreate, user_id: int | None = None) -> Token:
+    trip = lock_trip(db, data.viaje_id)
+    require_growth(db, trip, data.capacidad_total)
+    token = nuevo_token(db, trip.id, data.capacidad_total, data.cliente, user_id)
+    audit(db, trip.id, "crear_lote", "Compra directa/lote", token_id=token.id, cantidad=token.capacidad_total)
+    return token
+
+
+@atomic
 def actualizar_token(db: Session, token_id: int, data: TokenUpdate) -> Token:
-    """
-    Actualiza la capacidad total de un lote.
-    No permite reducir por debajo de la capacidad ya usada.
-    """
-    token = obtener_token(db, token_id)
-
+    initial = obtener_token(db, token_id)
+    trip = lock_trip(db, initial.viaje_id)
+    token = db.query(Token).filter(Token.id == token_id).populate_existing().with_for_update().one()
+    if token.cancelado_en is not None:
+        raise HTTPException(409, "El compromiso está cancelado.")
+    before = snapshot(db, trip.id)
     if data.capacidad_total is not None:
-        if data.capacidad_total < token.capacidad_usada:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"No se puede reducir a {data.capacidad_total}. "
-                       f"Ya se usaron {token.capacidad_usada} de este lote.",
-            )
-
-        otros_tokens = (
-            db.query(Token)
-            .filter(Token.viaje_id == token.viaje_id, Token.id != token.id)
-            .all()
-        )
-        capacidad_otros = sum(t.capacidad_total for t in otros_tokens)
-        total_asientos = (
-            db.query(Asiento).filter(Asiento.viaje_id == token.viaje_id).count()
-        )
-        disponible = total_asientos - capacidad_otros
-
-        if data.capacidad_total > disponible:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Capacidad excedida. Máximo permitido para este lote: {disponible}.",
-            )
-
+        if data.capacidad_total != token.capacidad_total and not data.motivo:
+            raise HTTPException(422, "Indica el motivo y confirma los derechos que se modifican.")
+        used = db.query(Ticket).filter(Ticket.token_id == token.id, Ticket.estado.is_distinct_from("cancelado")).count()
+        if used != token.capacidad_usada or data.capacidad_total < used:
+            raise HTTPException(409, "El uso del lote requiere conciliación o supera la nueva capacidad.")
+        plan = db.query(AbonoPlan).filter(AbonoPlan.token_id == token.id).first()
+        if plan and (plan.viaje_id != trip.id or plan.estado == EstadoAbonoPlan.CANCELADO):
+            raise HTTPException(409, "El vínculo del lote requiere conciliación administrativa.")
+        if plan and data.capacidad_total != plan.cantidad_asientos_proyectados:
+            raise HTTPException(409, "La cantidad debe coincidir con el plan vinculado.")
+        old = token.capacidad_total
         token.capacidad_total = data.capacidad_total
-
-    db.commit()
-    db.refresh(token)
+        db.flush()
+        after = snapshot(db, trip.id)
+        if after.comprometidos > before.comprometidos and after.comprometidos > after.capacidad:
+            raise HTTPException(409, "Capacidad comercial excedida.")
+        audit(db, trip.id, "capacidad_lote", data.motivo or "Sin cambio de cantidad", token_id=token.id, anterior=old, nueva=token.capacidad_total)
     return token
 
 
-def eliminar_token(db: Session, token_id: int) -> None:
-    """
-    Elimina un lote si no tiene tickets emitidos (capacidad_usada == 0).
-    """
-    token = obtener_token(db, token_id)
-
-    if token.capacidad_usada > 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"No se puede eliminar. Este lote ya tiene {token.capacidad_usada} ticket(s) emitido(s).",
-        )
-
-    try:
-        db.delete(token)
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No se pudo eliminar el lote por restricciones de integridad.",
-        )
+@atomic
+def eliminar_token(db: Session, token_id: int, motivo="Cancelación definitiva del compromiso") -> None:
+    initial = obtener_token(db, token_id)
+    lock_trip(db, initial.viaje_id, require_open=False)
+    token = db.query(Token).filter(Token.id == token_id).populate_existing().with_for_update().one()
+    if token.cancelado_en is not None: return
+    if db.query(AbonoPlan).filter(AbonoPlan.token_id == token.id, AbonoPlan.estado != EstadoAbonoPlan.CANCELADO).first():
+        raise HTTPException(409, "Cancela el compromiso desde su plan de abono.")
+    if db.query(Ticket).filter(Ticket.token_id == token.id, Ticket.estado.is_distinct_from("cancelado")).first():
+        raise HTTPException(409, "Primero cancela sus tiquetes vigentes para conservar el historial.")
+    token.cancelado_en = datetime.now(timezone.utc)
+    token.cancelacion_motivo = motivo
+    audit(db, token.viaje_id, "cancelar_lote", motivo, token_id=token.id)
 
 
 def formatear_token(token: Token) -> dict:
@@ -182,7 +132,8 @@ def formatear_token(token: Token) -> dict:
         "codigo": token.codigo,
         "capacidad_total": token.capacidad_total,
         "capacidad_usada": token.capacidad_usada,
-        "capacidad_disponible": token.capacidad_total - token.capacidad_usada,
+        "capacidad_disponible": 0 if token.cancelado_en else token.capacidad_total - token.capacidad_usada,
+        "estado": "cancelado" if token.cancelado_en else "activo",
         "cliente": token.cliente,
         "creado_por": token.creado_por,
         "creado_en": token.creado_en.isoformat() if token.creado_en else None,

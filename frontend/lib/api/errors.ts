@@ -10,6 +10,10 @@ export class ApiError extends Error {
 }
 
 export async function parseApiError(response: Response): Promise<string> {
+  // Nunca mostrar detalles internos enviados por un servidor antiguo o un proxy.
+  if (response.status >= 500) {
+    return "No se pudo completar la operación. Intenta de nuevo o contacta al administrador."
+  }
   try {
     const data = await response.json()
     if (typeof data.detail === "string") {
@@ -29,9 +33,6 @@ export async function parseApiError(response: Response): Promise<string> {
   }
   if (response.status === 404) {
     return "Recurso no encontrado."
-  }
-  if (response.status === 503) {
-    return "No se puede conectar con el servidor. Intenta más tarde."
   }
 
   return "Ocurrió un error inesperado. Intenta de nuevo."

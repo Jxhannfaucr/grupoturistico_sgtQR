@@ -1,3 +1,4 @@
+from app.routes.auth import require_admin
 # app/routers/roles.py
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
@@ -7,7 +8,7 @@ from app.database import get_db
 from app.models.rol import Rol
 from app.schemas.rol import RolOut
 
-router = APIRouter(prefix="/roles", tags=["Roles"])
+router = APIRouter(dependencies=[Depends(require_admin)], prefix="/roles", tags=["Roles"])
 
 
 @router.get("/", response_model=List[RolOut])

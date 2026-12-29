@@ -14,7 +14,7 @@ from app.services.ticket_service import (
     escanear_ticket,
     cancelar_ticket,
 )
-from app.routes.auth import get_current_user
+from app.routes.auth import get_current_user, require_admin, require_operator
 
 router = APIRouter(tags=["tickets"])
 
@@ -62,7 +62,7 @@ def get_tickets(
     estado: Optional[str] = Query(None, description="Filtrar por estado: valido, usado, cancelado"),
     incluir_pasados: bool = Query(False, description="Incluir tickets de viajes pasados/cancelados"),
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_admin),
 ):
     """Lista todos los tickets ocultando por defecto los de viajes ya finalizados."""
     return listar_tickets(
@@ -79,7 +79,7 @@ def get_tickets_escaneados(
     viaje_id: Optional[int] = Query(None, description="Filtrar por viaje"),
     incluir_pasados: bool = Query(False, description="Incluir escaneos de viajes anteriores a hoy o cancelados"),
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_operator),
 ):
     """Historial de tickets escaneados de viajes de hoy o futuros (fuente de la vista del escáner)."""
     return listar_tickets_escaneados(db, viaje_id=viaje_id, incluir_pasados=incluir_pasados)
@@ -89,7 +89,7 @@ def get_tickets_escaneados(
 def get_ticket(
     ticket_id: int,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_admin),
 ):
     """Obtiene el detalle de un ticket."""
     return obtener_ticket(db, ticket_id)
@@ -99,7 +99,7 @@ def get_ticket(
 def post_escanear(
     data: EscanearRequest,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_operator),
 ):
     """
     Escaneo de QR el día del viaje.
@@ -112,7 +112,7 @@ def post_escanear(
 def patch_cancelar(
     ticket_id: int,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_admin),
 ):
     """
     Cancela un ticket (solo si está válido, no usado).

@@ -96,9 +96,9 @@ export function AbonoPlanCreateDialog({
         <DialogHeader>
           <DialogTitle>Nuevo plan de abono</DialogTitle>
           <DialogDescription>
-            Registra el plan de pagos del cliente. No se descuenta capacidad ni se
-            bloquean asientos: el inventario se controla manualmente hasta que el
-            plan se complete al 100%.
+            Reserva la cantidad de plazas del plan desde su creación. Al completar
+            el pago, su token conserva ese mismo compromiso. Los asientos
+            físicos se eligen al emitir los tiquetes.
           </DialogDescription>
         </DialogHeader>
 

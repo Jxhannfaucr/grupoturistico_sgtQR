@@ -6,6 +6,8 @@ export type AvailabilityShare = {
   fecha: string
   actualizado: string
   filas: SeatRow<PublicSeat>[]
+  fisicamenteLibres: number
+  comprometidos: number
   disponibles: number
   total: number
 }
@@ -14,9 +16,11 @@ export type AvailabilityShare = {
 export function createAvailabilityShare(
   trip: { nombre: string; fecha_salida: string },
   map: {
+    estado_viaje?: string
+    capacidad_comercial?: { disponibles_venta: number; comprometidos: number }
     total_asientos: number
     tipo_plantilla: string
-    mapa: { numero: string; pasajero: unknown | null }[]
+    mapa: { numero: string; pasajero: unknown | null; estado_asiento?: string }[]
   },
   capturedAt = new Date()
 ): AvailabilityShare {
@@ -29,6 +33,14 @@ export function createAvailabilityShare(
     new Set(seats.map(s => s.numero)).size !== seats.length ||
     seats.some(s => !/^\d+$/.test(s.numero))) {
     throw new Error("El mapa está incompleto o tiene numeración inválida. Actualiza el viaje antes de compartir.")
+  }
+  const inventory = map.capacidad_comercial
+  if (!inventory || !Number.isInteger(inventory.disponibles_venta) || inventory.disponibles_venta < 0 ||
+      !Number.isInteger(inventory.comprometidos) || inventory.comprometidos < 0 ||
+      inventory.disponibles_venta > seats.filter(s => !s.ocupado).length ||
+      inventory.disponibles_venta > Math.max(map.total_asientos - inventory.comprometidos, 0) ||
+      map.estado_viaje === "cancelado") {
+    throw new Error("Se necesita la capacidad comercial vigente de un viaje activo para compartir.")
   }
   // Las fechas del viaje son hora local sin zona. Conservar el día del viaje,
   // independientemente de la zona horaria del dispositivo que exporta.
@@ -47,7 +59,9 @@ export function createAvailabilityShare(
       hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "America/Costa_Rica",
     }).format(capturedAt),
     filas: buildSeatRows(seats, map.tipo_plantilla),
-    disponibles: seats.filter(s => !s.ocupado).length,
+    fisicamenteLibres: seats.filter(s => !s.ocupado).length,
+    comprometidos: inventory.comprometidos,
+    disponibles: inventory.disponibles_venta,
     total: seats.length,
   }
 }

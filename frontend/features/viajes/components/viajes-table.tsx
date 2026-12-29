@@ -17,6 +17,7 @@ import {
   User,
   Copy,
 } from "lucide-react"
+import { escapeHtml } from "@/lib/html"
 import Swal from "sweetalert2"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -242,12 +243,12 @@ export function ViajesTable({ viajes, onRefresh }: ViajesTableProps) {
         title: "¡Token generado!",
         html: `
           <div class="text-left space-y-2">
-            <p class="text-sm text-muted-foreground">Cliente: <strong>${values.cliente}</strong></p>
-            <p class="text-sm text-muted-foreground">Viaje: <strong>${selectedViaje.nombre}</strong></p>
-            <p class="text-sm text-muted-foreground">Asientos: <strong>${values.capacidad_total}</strong></p>
+            <p class="text-sm text-muted-foreground">Cliente: <strong>${escapeHtml(values.cliente)}</strong></p>
+            <p class="text-sm text-muted-foreground">Viaje: <strong>${escapeHtml(selectedViaje.nombre)}</strong></p>
+            <p class="text-sm text-muted-foreground">Asientos: <strong>${escapeHtml(values.capacidad_total)}</strong></p>
             <div class="mt-3 rounded-lg bg-muted p-3">
               <p class="text-xs text-muted-foreground mb-1">Código del token:</p>
-              <p class="font-mono text-lg font-bold tracking-wider">${data.token.codigo}</p>
+              <p class="font-mono text-lg font-bold tracking-wider">${escapeHtml(data.token.codigo)}</p>
             </div>
           </div>
         `,
@@ -286,12 +287,15 @@ export function ViajesTable({ viajes, onRefresh }: ViajesTableProps) {
   const handleDelete = async (viajeId: number) => {
     const result = await Swal.fire({
       title: "¿Estás seguro?",
-      text: "Si el viaje tiene ventas, se marcará como CANCELADO. Si no tiene ventas, se eliminará permanentemente.",
+      text: "Se bloquearán nuevas operaciones y el abordaje con sus QR. Se conservarán reservas, pagos e historial; no se trasladarán al nuevo viaje ni se devolverá dinero automáticamente.",
       icon: "warning",
       showCancelButton: true,
       confirmButtonColor: "#dc2626",
       cancelButtonColor: "#171717",
-      confirmButtonText: "Sí, procesar viaje",
+      input: "textarea",
+      inputLabel: "Motivo de cancelación",
+      inputValidator: value => !value || value.trim().length < 10 || value.length > 500 ? "Escribe entre 10 y 500 caracteres." : undefined,
+      confirmButtonText: "Cancelar viaje",
       cancelButtonText: "Cancelar"
     });
 
@@ -301,7 +305,9 @@ export function ViajesTable({ viajes, onRefresh }: ViajesTableProps) {
 
         const response = await fetch(`${API_URL}/api/viajes/${viajeId}`, {
           method: "DELETE",
+          body: JSON.stringify({ motivo: String(result.value).trim() }),
           headers: {
+            "Content-Type": "application/json",
             "Authorization": `Bearer ${token}`
           }
         });
@@ -490,7 +496,7 @@ export function ViajesTable({ viajes, onRefresh }: ViajesTableProps) {
                           className="cursor-pointer text-red-600 focus:bg-red-50 focus:text-red-600 data-[disabled]:opacity-50"
                         >
                           <Trash2 className="mr-2 h-4 w-4" />
-                          <span>{isCancelado ? "Ya está cancelado" : "Eliminar viaje"}</span>
+                          <span>{isCancelado ? "Ya está cancelado" : "Cancelar viaje"}</span>
                         </DropdownMenuItem>
 
                       </DropdownMenuContent>

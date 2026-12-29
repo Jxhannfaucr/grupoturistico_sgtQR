@@ -1,4 +1,5 @@
 from fastapi import FastAPI, Depends
+from app.core.errors import install_error_handlers
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.routes.auth import router as auth_router
@@ -23,6 +24,8 @@ app = FastAPI(
     description="API para el Grupo Turistico SGT-QR",
     version="1.0.0",
 )
+
+install_error_handlers(app)
 
 app.add_middleware(
     CORSMiddleware,
@@ -62,9 +65,9 @@ def health_db():
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
-        return {"database": "ok", "host": host}
+        return {"database": "ok"}
     except OperationalError as e:
-        return {"database": "error", "host": host, "detail": str(e).split("\n")[0]}
+        return {"database": "error", "detail": "Base de datos no disponible."}
 
 @app.get("/health", tags=["mantenimiento"])
 def health_check(db: Session = Depends(get_db)):
@@ -73,4 +76,4 @@ def health_check(db: Session = Depends(get_db)):
         db.execute(text("SELECT 1"))
         return {"status": "online", "database": "activa"}
     except Exception as e:
-        return {"status": "error", "detalle": str(e)}
+        return {"status": "error", "detalle": "Servicio no disponible."}

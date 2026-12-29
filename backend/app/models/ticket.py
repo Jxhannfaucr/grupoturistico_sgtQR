@@ -1,5 +1,5 @@
 import enum
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Enum as SQLEnum
+from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Enum as SQLEnum, Index, text
 from sqlalchemy.orm import relationship
 from datetime import datetime, timezone
 
@@ -13,8 +13,10 @@ class EstadoTicket(str, enum.Enum):
 class Ticket(Base):
     __tablename__ = "tickets"
 
+    __table_args__ = (Index("tickets_asiento_vigente_key", "asiento_id", unique=True,
+        postgresql_where=text("estado IS DISTINCT FROM 'cancelado'")),)
     id = Column(Integer, primary_key=True, index=True)
-    asiento_id = Column(Integer, ForeignKey("asientos.id"), unique=True, nullable=False)
+    asiento_id = Column(Integer, ForeignKey("asientos.id"), nullable=False)
     token_id = Column(Integer, ForeignKey("tokens.id"), nullable=False)
     nombre_pasajero = Column(String, nullable=False)
     email_pasajero = Column(String, nullable=True)
@@ -31,11 +33,12 @@ class Ticket(Base):
             create_type=False,
             values_callable=lambda obj: [e.value for e in obj]
         ),
-        default=EstadoTicket.VALIDO
+        default=EstadoTicket.VALIDO,
+        nullable=False,
     )
     escaneado_en = Column(DateTime, nullable=True)
     creado_en = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
     # ── Relaciones ──────────────────────────────────────────
-    asiento = relationship("Asiento", back_populates="ticket")
+    asiento = relationship("Asiento", back_populates="tickets")
     token = relationship("Token", back_populates="tickets")

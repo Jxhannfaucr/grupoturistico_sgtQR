@@ -29,6 +29,7 @@ import { Input } from "@/components/ui/input"
 import type { EditFormValues } from "../page"
 
 const editSchema = z.object({
+  motivo: z.string().trim().min(10, "Describe el motivo (mínimo 10 caracteres)").max(500),
   capacidad_total: z.coerce
     .number()
     .int("Debe ser un número entero")
@@ -61,12 +62,13 @@ export function TokenEditDialog({
     resolver: zodResolver(editSchema),
     defaultValues: {
       capacidad_total: 0,
+      motivo: "",
     },
   })
 
   useEffect(() => {
     if (open && token) {
-      form.reset({ capacidad_total: token.capacidad_total })
+      form.reset({ capacidad_total: token.capacidad_total, motivo: "" })
     }
   }, [open, token, form])
 
@@ -108,6 +110,14 @@ export function TokenEditDialog({
               )}
             />
 
+            <FormField control={form.control} name="motivo" render={({ field }) => (
+              <FormItem>
+                <FormLabel>Motivo y derechos que se modifican</FormLabel>
+                <FormControl><Input maxLength={500} {...field} /></FormControl>
+                <FormDescription>Una reducción libera parte del compromiso. Confirma que no elimina derechos vigentes; los pagos se concilian aparte.</FormDescription>
+                <FormMessage />
+              </FormItem>
+            )} />
             <DialogFooter>
               <Button
                 type="button"

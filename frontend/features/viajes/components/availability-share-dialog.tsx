@@ -62,7 +62,7 @@ export function AvailabilityShareDialog({ data, open, onOpenChange }: Props) {
           )}
         </div>
         <div className="space-y-3">
-          <p className="text-xs text-muted-foreground">Ocupación del mapa administrativo al abrir esta vista; no incluye bloqueos temporales de compra. Puede cambiar después de descargarla.</p>
+          <p className="text-xs text-muted-foreground">Las plazas para nuevas ventas descuentan abonos y lotes pendientes. Verde significa asiento físico sin asignar; puede tener un compromiso comercial. Puede cambiar después de descargarla.</p>
           {imageUrl && data && (
             <div className="flex flex-wrap gap-2">
               <Button asChild className="flex-1"><a href={imageUrl} download={availabilityFilename(data.destino)}><Download />Descargar PNG</a></Button>

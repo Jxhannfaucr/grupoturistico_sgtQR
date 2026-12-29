@@ -20,6 +20,7 @@ import {
 } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { apiClient } from "@/lib/api/client"
@@ -109,6 +110,7 @@ export function QrScanner() {
   const [cameraStatus, setCameraStatus] = useState<"starting" | "running" | "error" | "stopped">("starting")
   const [cameraError, setCameraError] = useState("")
   const [resultado, setResultado] = useState<EscaneoResultado | null>(null)
+  const [incluirPasados, setIncluirPasados] = useState(false)
   const [escaneados, setEscaneados] = useState<TicketInfo[]>([])
   const [historialStatus, setHistorialStatus] = useState<"loading" | "ready" | "error">("loading")
   const [rechazadosSesion, setRechazadosSesion] = useState<HistorialItem[]>([])
@@ -118,13 +120,13 @@ export function QrScanner() {
 
   const cargarHistorial = useCallback(async () => {
     try {
-      const data = await apiClient<TicketInfo[]>("/api/tickets/escaneados")
+      const data = await apiClient<TicketInfo[]>(`/api/tickets/escaneados?incluir_pasados=${incluirPasados}`)
       setEscaneados(data)
       setHistorialStatus("ready")
     } catch {
       setHistorialStatus("error")
     }
-  }, [])
+  }, [incluirPasados])
 
   useEffect(() => {
     void cargarHistorial()
@@ -374,6 +376,7 @@ export function QrScanner() {
             Historial de escaneos
           </div>
 
+          <label className="my-3 flex items-center gap-2 text-sm text-muted-foreground"><Checkbox checked={incluirPasados} onCheckedChange={v=>setIncluirPasados(v===true)} />Ver histórico</label>
           {historial.length === 0 && historialStatus === "loading" ? (
             <div className="flex items-center justify-center gap-2 p-10 text-sm text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" />

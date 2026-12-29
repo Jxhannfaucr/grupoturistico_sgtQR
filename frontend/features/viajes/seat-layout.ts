@@ -20,6 +20,6 @@ export function buildSeatRows<T>(seats: T[], template: string): SeatRow<T>[] {
   return rows
 }
 
-export function isSeatOccupied(seat?: { pasajero: unknown | null }): boolean {
-  return !!seat?.pasajero
+export function isSeatOccupied(seat?: { pasajero: unknown | null; estado_asiento?: string }): boolean {
+  return !!seat?.pasajero || (!!seat?.estado_asiento && seat.estado_asiento !== "disponible")
 }

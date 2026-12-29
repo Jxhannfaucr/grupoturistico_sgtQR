@@ -17,6 +17,7 @@ engine = create_engine(
     DATABASE_URL,
     connect_args=connect_args,
     pool_pre_ping=True,
+    hide_parameters=True,
 )
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
@@ -28,10 +29,15 @@ from app.models.token import Token
 from app.models.asiento import Asiento
 from app.models.ticket import Ticket
 from app.models.abono import AbonoPlan, AbonoMovimiento
+from app.models.inventario import InventarioEvento
+from app.models.asientos_bloqueados import AsientoBloqueado
 
 def get_db():
     db = SessionLocal()
     try:
         yield db
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()

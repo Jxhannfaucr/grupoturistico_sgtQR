@@ -25,10 +25,12 @@ import { cn } from "@/lib/utils"
 
 type DashboardStats = {
   ingresos_mes_actual: number
+  abonos_mes_viajes_cancelados?: number
   ocupacion_global_porcentaje: number
   asientos_vendidos: number
   asientos_abonados: number
   capacidad_total: number
+  incidencias_conciliacion?: number
   saldo_pendiente_abonos: number
   tickets_mes_actual: number
   viajes_activos: number
@@ -93,6 +95,12 @@ export default function DashboardPage() {
       />
 
       {!stats && status === "loading" && <DashboardSkeleton />}
+      {!!stats?.incidencias_conciliacion && (
+        <p role="status" className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm">
+          Hay {stats.incidencias_conciliacion} incidencias de inventario que requieren conciliación administrativa.
+          Los compromisos pendientes se conservan hasta confirmar su resolución.
+        </p>
+      )}
 
       {status === "error" && (
         <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-destructive/30 bg-destructive/5 p-16">
@@ -111,9 +119,10 @@ export default function DashboardPage() {
               <KpiCard
                 icon={<Wallet className="h-5 w-5" />}
                 accent="emerald"
-                label="Ingresos del mes"
+                label="Abonos registrados"
                 value={formatCurrency(stats.ingresos_mes_actual)}
-                hint="Tiquetes al contado + abonos recibidos este mes"
+                hint="Del mes y de viajes no cancelados. No incluye cobros directos sin registro."
+                footer={!!stats.abonos_mes_viajes_cancelados && <p className="text-xs text-muted-foreground">Fuera del indicador: {formatCurrency(stats.abonos_mes_viajes_cancelados)} registrados en viajes cancelados. Historial conservado; no implica devolución.</p>}
               />
               <KpiCard
                 icon={<HandCoins className="h-5 w-5" />}
@@ -221,7 +230,7 @@ function OcupacionCard({ stats }: { stats: DashboardStats }) {
       hint={
         stats.capacidad_total > 0 ? (
           <>
-            {stats.asientos_vendidos} vendidos + {stats.asientos_abonados} abonados de{" "}
+            {stats.asientos_vendidos} emitidos + {stats.asientos_abonados} comprometidos sin emitir de{" "}
             {stats.capacidad_total} asientos
             {sobreventa && <span className="ml-1 font-medium text-destructive">· Sobreventa</span>}
           </>

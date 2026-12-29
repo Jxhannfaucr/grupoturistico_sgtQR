@@ -20,6 +20,7 @@ type ConfirmationScreenProps = {
   fecha: string | null
   hora: string | null
   lugar: string | null
+  hashes: string[]
   asientos: string[]
 }
 
@@ -61,6 +62,7 @@ export default function ConfirmationScreenDemo() {
       fecha="2026-06-14T06:30:00"
       hora="06:30 AM"
       lugar="Terminal 7-10, San José"
+      hashes={[]}
       asientos={["12", "13", "14"]}
     />
   )
@@ -73,6 +75,7 @@ export function ConfirmationScreen({
   hora,
   lugar,
   asientos,
+  hashes,
 }: ConfirmationScreenProps) {
   const [mounted, setMounted] = useState(false)
   const { dia, mes } = formatDiaYMes(fecha)
@@ -110,17 +113,14 @@ export function ConfirmationScreen({
       // 2. Usamos el objeto URL para construir la ruta de forma segura
       // Esto garantiza que el slash /api/viajes/ esté perfecto
       const url = new URL(`${baseUrl}/api/viajes/${viajeId}/descargar-pdf`);
-      url.searchParams.append("asientos", asientos.join(','));
-
-      console.log("Descargando de:", url.toString());
-
       const res = await fetch(url.toString(), {
-        method: "GET",
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hashes }),
       });
 
       if (!res.ok) {
-        const errorText = await res.text();
-        console.error("Error del servidor:", errorText);
+
         throw new Error("No se pudo generar el documento.");
       }
 

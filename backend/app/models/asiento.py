@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Enum as SQLEnum
+from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, UniqueConstraint, Enum as SQLEnum
 from datetime import datetime, timezone
 from app.database import Base
 from sqlalchemy.orm import relationship
@@ -11,6 +11,7 @@ class EstadoAsiento(str, enum.Enum):
 
 class Asiento(Base):
     __tablename__ = "asientos"
+    __table_args__ = (UniqueConstraint("viaje_id", "numero", name="asientos_viaje_numero_key"),)
     
     id = Column(Integer, primary_key=True, index=True)
     viaje_id = Column(Integer, ForeignKey("viajes.id"))
@@ -28,6 +29,6 @@ class Asiento(Base):
     bloqueado_hasta = Column(DateTime, nullable=True)
     token_id = Column(Integer, ForeignKey("tokens.id"), nullable=True)
 
-    ticket = relationship("Ticket", back_populates="asiento", uselist=False)
+    tickets = relationship("Ticket", back_populates="asiento")
     viaje = relationship("Viaje", back_populates="asientos")
     token = relationship("Token")

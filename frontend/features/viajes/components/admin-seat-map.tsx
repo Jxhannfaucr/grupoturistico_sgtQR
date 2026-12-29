@@ -4,6 +4,7 @@ import { useMemo, useRef, useEffect } from "react"
 import { X } from "lucide-react"
 import { clsx } from "clsx"
 import { twMerge } from "tailwind-merge"
+import { escapeHtml } from "@/lib/html"
 import Swal from "sweetalert2"
 import { buildSeatRows, isSeatOccupied } from "../seat-layout"
 
@@ -57,7 +58,7 @@ export function AdminSeatMap({ totalAsientos, tipoPlantilla, asientosInfo }: Adm
     
     if (!info || !info.pasajero) {
       Swal.fire({
-        title: `Asiento #${numero}`,
+        titleText: `Asiento #${numero}`,
         text: "Este asiento se encuentra disponible.",
         icon: "info",
         confirmButtonColor: "#171717"
@@ -69,14 +70,14 @@ export function AdminSeatMap({ totalAsientos, tipoPlantilla, asientosInfo }: Adm
     const estadoColor = pasajero.estado_ticket === "valido" ? "#10b981" : pasajero.estado_ticket === "escaneado" ? "#64748b" : "#ef4444"
     
     Swal.fire({
-      title: `Asiento #${numero}`,
+      titleText: `Asiento #${numero}`,
       html: `
         <div style="text-align: left; margin-top: 10px;">
-          <p style="margin-bottom: 8px;"><strong>Pasajero:</strong> ${pasajero.nombre}</p>
-          <p style="margin-bottom: 8px;"><strong>Estado:</strong> <span style="color: ${estadoColor}; font-weight: bold;">${pasajero.estado_ticket.toUpperCase()}</span></p>
-          <p style="margin-bottom: 8px;"><strong>Email:</strong> ${pasajero.email || 'N/A'}</p>
-          <p style="margin-bottom: 8px;"><strong>Teléfono:</strong> ${pasajero.telefono || 'N/A'}</p>
-          <p style="margin-bottom: 0;"><strong>Token origen:</strong> <span style="font-family: monospace;">${pasajero.token || 'N/A'}</span></p>
+          <p style="margin-bottom: 8px;"><strong>Pasajero:</strong> ${escapeHtml(pasajero.nombre)}</p>
+          <p style="margin-bottom: 8px;"><strong>Estado:</strong> <span style="color: ${estadoColor}; font-weight: bold;">${escapeHtml(pasajero.estado_ticket.toUpperCase())}</span></p>
+          <p style="margin-bottom: 8px;"><strong>Email:</strong> ${escapeHtml(pasajero.email || 'N/A')}</p>
+          <p style="margin-bottom: 8px;"><strong>Teléfono:</strong> ${escapeHtml(pasajero.telefono || 'N/A')}</p>
+          <p style="margin-bottom: 0;"><strong>Token origen:</strong> <span style="font-family: monospace;">${escapeHtml(pasajero.token || 'N/A')}</span></p>
         </div>
       `,
       icon: "success",

@@ -1,3 +1,4 @@
+from app.routes.auth import require_admin
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from typing import List
@@ -8,7 +9,7 @@ from app.services import usuario as svc
 
 from app.models.usuarios import Usuario
 
-router = APIRouter(prefix="/usuarios", tags=["Usuarios"])
+router = APIRouter(dependencies=[Depends(require_admin)], prefix="/usuarios", tags=["Usuarios"])
 
 
 @router.get("/", response_model=List[UsuarioOut])

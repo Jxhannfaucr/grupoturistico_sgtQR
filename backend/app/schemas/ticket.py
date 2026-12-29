@@ -10,9 +10,13 @@ class ReservarAsientoItem(BaseModel):
     numero_asiento: str = Field(..., description="Número del asiento a reservar")
     nombre_pasajero: str = Field(..., min_length=2, description="Nombre completo del pasajero")
     email_pasajero: Optional[EmailStr] = Field(None, description="Correo para enviar el ticket")
+    telefono_pasajero: Optional[str] = Field(None, max_length=30)
+    punto_abordaje_pasajero: Optional[str] = Field(None, max_length=300)
 
 
 class ReservarRequest(BaseModel):
+    session_id: Optional[str] = None
+    operacion_id: str = Field(..., min_length=16, max_length=80)
     """
     Solicitud de reserva pública.
     Permite reservar 1 o más asientos en una sola petición.

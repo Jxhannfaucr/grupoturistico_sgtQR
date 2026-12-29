@@ -18,6 +18,9 @@ export type Viaje = {
   tokens_count: number
   asientos_count: number
   asientos_vendidos_count: number
+  admite_ventas?: boolean
+  visible_administracion?: boolean
+  fecha_finalizacion?: string | null
   estado?: string
 }
 

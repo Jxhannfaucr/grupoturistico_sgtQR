@@ -1,11 +1,11 @@
 # app/services/stats_service.py
 from datetime import datetime, timezone
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, cast, Numeric
 from sqlalchemy.orm import Session
 
 from app.core.config import ZONA_LOCAL
-from app.models.abono import AbonoMovimiento, AbonoPlan, EstadoAbonoPlan
+from app.models.abono import AbonoMovimiento, AbonoCorreccion, AbonoPlan, EstadoAbonoPlan
 from app.models.asiento import Asiento, EstadoAsiento
 from app.models.ticket import EstadoTicket, Ticket
 from app.models.token import Token
@@ -23,51 +23,34 @@ def _inicio_mes_utc() -> datetime:
     return inicio_local.astimezone(timezone.utc).replace(tzinfo=None)
 
 
-def _ingresos_mes(db: Session, inicio_mes: datetime) -> float:
-    """
-    Pagos recibidos en el mes: tickets al contado + movimientos de abonos.
-    Los tickets emitidos con el token de un abono ya se cobraron vía abonos, así que no cuentan como contado.
-    """
-    tokens_de_abonos = select(AbonoPlan.token_id).where(AbonoPlan.token_id.is_not(None))
-
-    contado = (
-        db.query(func.coalesce(func.sum(Viaje.precio), 0))
-        .select_from(Ticket)
-        .join(Asiento, Ticket.asiento_id == Asiento.id)
-        .join(Viaje, Asiento.viaje_id == Viaje.id)
-        .filter(
-            Ticket.creado_en >= inicio_mes,
-            Ticket.estado != EstadoTicket.CANCELADO,
-            Ticket.token_id.not_in(tokens_de_abonos),
-        )
-        .scalar()
-    )
-
-    abonos = (
-        db.query(func.coalesce(func.sum(AbonoMovimiento.monto), 0))
-        .filter(AbonoMovimiento.fecha >= inicio_mes)
-        .scalar()
-    )
-
-    return float(contado) + float(abonos)
+def _fin_mes_utc():
+    local = datetime.now(ZONA_LOCAL).replace(day=1,hour=0,minute=0,second=0,microsecond=0)
+    next_month = local.replace(year=local.year+1,month=1) if local.month==12 else local.replace(month=local.month+1)
+    return next_month.astimezone(timezone.utc).replace(tzinfo=None)
 
 
-def _saldo_pendiente_abonos(db: Session) -> float:
-    """Deuda restante de todos los planes de abono activos."""
-    pagado = (
-        select(AbonoMovimiento.plan_id, func.sum(AbonoMovimiento.monto).label("pagado"))
-        .group_by(AbonoMovimiento.plan_id)
-        .subquery()
-    )
+def _pagos_efectivos():
+    corrections = select(AbonoCorreccion.movimiento_id,
+        func.sum(AbonoCorreccion.monto_nuevo-AbonoCorreccion.monto_anterior).label("delta")).group_by(AbonoCorreccion.movimiento_id).subquery()
+    return select(AbonoMovimiento.id,AbonoMovimiento.plan_id,AbonoMovimiento.fecha,
+        (cast(AbonoMovimiento.monto,Numeric)+func.coalesce(corrections.c.delta,0)).label("monto")).outerjoin(corrections,corrections.c.movimiento_id==AbonoMovimiento.id).subquery()
 
-    filas = (
-        db.query(AbonoPlan.precio_total, func.coalesce(pagado.c.pagado, 0))
-        .outerjoin(pagado, pagado.c.plan_id == AbonoPlan.id)
-        .filter(AbonoPlan.estado == EstadoAbonoPlan.ACTIVO)
-        .all()
-    )
 
-    return sum(max(float(precio) - float(abonado), 0.0) for precio, abonado in filas)
+def _ingresos_mes(db, inicio_mes, cancelados=False):
+    payments = _pagos_efectivos()
+    return float(db.query(func.coalesce(func.sum(payments.c.monto),0)).select_from(payments)
+        .join(AbonoPlan,AbonoPlan.id==payments.c.plan_id).join(Viaje,Viaje.id==AbonoPlan.viaje_id)
+        .filter(payments.c.fecha>=inicio_mes,payments.c.fecha<_fin_mes_utc(),
+                Viaje.estado=="cancelado" if cancelados else Viaje.estado!="cancelado").scalar())
+
+
+def _saldo_pendiente_abonos(db):
+    payments = _pagos_efectivos()
+    paid = select(payments.c.plan_id,func.sum(payments.c.monto).label("pagado")).group_by(payments.c.plan_id).subquery()
+    rows = (db.query(AbonoPlan.precio_total,func.coalesce(paid.c.pagado,0))
+        .outerjoin(paid,paid.c.plan_id==AbonoPlan.id).join(Viaje,Viaje.id==AbonoPlan.viaje_id)
+        .filter(AbonoPlan.estado==EstadoAbonoPlan.ACTIVO,Viaje.estado!="cancelado").all())
+    return sum(max(float(price)-float(amount),0) for price,amount in rows)
 
 
 def _tickets_mes(db: Session, inicio_mes: datetime) -> int:
@@ -79,53 +62,10 @@ def _tickets_mes(db: Session, inicio_mes: datetime) -> int:
 
 
 def _ocupacion_por_viaje(db: Session, viaje_ids: list[int]) -> dict[int, dict[str, int]]:
-    """
-    Capacidad, asientos vendidos y asientos abonados por viaje.
-    Abonados = asientos de planes activos (no reservan asientos) + cupo sin usar de los tokens
-    de planes completados (ya pagados pero aún sin ticket), para que el porcentaje no baje
-    cuando un plan se completa.
-    """
-    if not viaje_ids:
-        return {}
-
-    asientos = (
-        db.query(
-            Asiento.viaje_id,
-            func.count(Asiento.id),
-            func.sum(case((Asiento.estado == EstadoAsiento.RESERVADO, 1), else_=0)),
-        )
-        .filter(Asiento.viaje_id.in_(viaje_ids))
-        .group_by(Asiento.viaje_id)
-        .all()
-    )
-
-    planes_activos = dict(
-        db.query(AbonoPlan.viaje_id, func.sum(AbonoPlan.cantidad_asientos_proyectados))
-        .filter(AbonoPlan.viaje_id.in_(viaje_ids), AbonoPlan.estado == EstadoAbonoPlan.ACTIVO)
-        .group_by(AbonoPlan.viaje_id)
-        .all()
-    )
-
-    cupo_sin_usar = dict(
-        db.query(
-            AbonoPlan.viaje_id,
-            func.sum(Token.capacidad_total - func.coalesce(Token.capacidad_usada, 0)),
-        )
-        .join(Token, AbonoPlan.token_id == Token.id)
-        .filter(AbonoPlan.viaje_id.in_(viaje_ids), AbonoPlan.estado == EstadoAbonoPlan.COMPLETADO)
-        .group_by(AbonoPlan.viaje_id)
-        .all()
-    )
-
-    resultado = {}
-    for viaje_id, capacidad, vendidos in asientos:
-        abonados = int(planes_activos.get(viaje_id) or 0) + max(int(cupo_sin_usar.get(viaje_id) or 0), 0)
-        resultado[viaje_id] = {
-            "capacidad": int(capacidad),
-            "vendidos": int(vendidos or 0),
-            "abonados": abonados,
-        }
-    return resultado
+    from app.services.capacidad_service import snapshots
+    return {vid: {"capacidad": o.capacidad, "vendidos": o.vendidos, "abonados": o.pendientes,
+                  "comprometidos": o.comprometidos, "incidencias": len(o.incidencias)}
+            for vid, o in snapshots(db, viaje_ids).items()}
 
 
 def obtener_stats_dashboard(db: Session) -> dict:
@@ -134,7 +74,7 @@ def obtener_stats_dashboard(db: Session) -> dict:
     # Viaje "activo": no cancelado y que aún no ha salido.
     viajes = (
         db.query(Viaje)
-        .filter(Viaje.estado == "activo", Viaje.fecha_salida >= _ahora_local())
+        .filter(Viaje.estado == "activo", Viaje.fecha_finalizacion.is_(None), Viaje.fecha_salida >= _ahora_local())
         .order_by(Viaje.fecha_salida.asc())
         .all()
     )
@@ -158,7 +98,9 @@ def obtener_stats_dashboard(db: Session) -> dict:
 
     return {
         "ingresos_mes_actual": round(_ingresos_mes(db, inicio_mes), 2),
+        "abonos_mes_viajes_cancelados": round(_ingresos_mes(db,inicio_mes,cancelados=True),2),
         "ocupacion_global_porcentaje": porcentaje,
+        "incidencias_conciliacion": sum(o["incidencias"] for o in ocupacion.values()),
         "asientos_vendidos": vendidos,
         "asientos_abonados": abonados,
         "capacidad_total": capacidad_total,

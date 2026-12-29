@@ -2,7 +2,10 @@
 
 import { useState, useEffect, useCallback, useMemo } from "react"
 import { useRouter } from "next/navigation"
+import { escapeHtml } from "@/lib/html"
+import { Checkbox } from "@/components/ui/checkbox"
 import Swal from "sweetalert2"
+import { parseApiError } from "@/lib/api/errors"
 import {
   Calendar,
   CheckCircle2,
@@ -136,6 +139,7 @@ export default function TicketsPage() {
   // ── Filters ──────────────────────────────────────────────
   const [estado, setEstado] = useState<EstadoFiltro>("todos")
   const [busqueda, setBusqueda] = useState("")
+  const [incluirPasados, setIncluirPasados] = useState(false)
   const [viajeFilter, setViajeFilter] = useState<string>("todos")
 
   // ── Fetch tickets ────────────────────────────────────────
@@ -143,7 +147,7 @@ export default function TicketsPage() {
     setStatus("loading")
     setErrorMsg("")
     try {
-      const res = await fetch(`${API_URL}/api/tickets`, {
+      const res = await fetch(`${API_URL}/api/tickets?incluir_pasados=${incluirPasados}`, {
         headers: getAuthHeaders(),
       })
       if (res.status === 401) {
@@ -159,7 +163,7 @@ export default function TicketsPage() {
       setErrorMsg(err?.message ?? "Error de conexión")
       setStatus("error")
     }
-  }, [])
+  }, [incluirPasados])
 
   useEffect(() => {
     fetchTickets()
@@ -218,8 +222,8 @@ export default function TicketsPage() {
   // ── Cancelar ticket ──────────────────────────────────────
   async function handleCancelar(ticket: TicketData) {
     const result = await Swal.fire({
-      title: `¿Cancelar ticket de ${ticket.nombre_pasajero}?`,
-      text: `Asiento #${ticket.numero_asiento}. Se liberará el asiento y se devolverá capacidad al lote.`,
+      titleText: `¿Cancelar ticket de ${ticket.nombre_pasajero}?`,
+      text: `Asiento #${ticket.numero_asiento}. Se libera el asiento físico y se invalida este QR. El lote conserva el cupo para recolocación. Para liberar capacidad comercial debes cancelar el compromiso.`,
       icon: "warning",
       showCancelButton: true,
       confirmButtonColor: "#dc2626",
@@ -237,8 +241,7 @@ export default function TicketsPage() {
       })
 
       if (!res.ok) {
-        const body = await res.json().catch(() => null)
-        throw new Error(body?.detail ?? "No se pudo cancelar.")
+        throw new Error(await parseApiError(res))
       }
 
       Swal.fire({
@@ -340,6 +343,7 @@ export default function TicketsPage() {
         />
       </div>
 
+      <label className="my-3 flex items-center gap-2 text-sm text-muted-foreground"><Checkbox checked={incluirPasados} onCheckedChange={v=>setIncluirPasados(v===true)} />Ver histórico (incluye cancelaciones)</label>
       {/* ── Filters ── */}
       <div className="mt-4 flex flex-col gap-3 rounded-2xl border border-border/70 bg-card p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-wrap items-center gap-2">

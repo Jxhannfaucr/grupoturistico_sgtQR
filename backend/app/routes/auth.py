@@ -36,6 +36,7 @@ def get_current_user(
     if user is None:
         raise HTTPException(status_code=401, detail="Usuario no encontrado")
 
+    db.info["actor_id"] = user.id
     return {"id": user.id, "username": user.username, "rol": user.rol.nombre}
 
 
@@ -74,3 +75,14 @@ def login(
         "token_type": "bearer",
         "rol": user.rol.nombre,
     }
+
+def require_admin(user: dict = Depends(get_current_user)):
+    if user.get("rol") not in {"admin", "superadmin"}:
+        raise HTTPException(403, "Se requiere permiso de administrador.")
+    return user
+
+
+def require_operator(user: dict = Depends(get_current_user)):
+    if user.get("rol") not in {"admin", "superadmin", "operador"}:
+        raise HTTPException(403, "Se requiere permiso de operación.")
+    return user

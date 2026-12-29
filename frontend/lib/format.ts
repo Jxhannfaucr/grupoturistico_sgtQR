@@ -13,7 +13,8 @@ const timeFormatter = new Intl.DateTimeFormat("es-CR", {
 const currencyFormatter = new Intl.NumberFormat("es-CR", {
   style: "currency",
   currency: "CRC",
-  maximumFractionDigits: 0,
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
 })
 
 export function formatCurrency(value: number): string {

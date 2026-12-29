@@ -6,7 +6,8 @@ from app.database import get_db
 from app.models.viaje import Viaje
 from app.models.bus import Bus
 from app.models.ticket import Ticket
-from app.routes.auth import get_current_user
+from app.services.stats_service import obtener_stats_dashboard, _ahora_local
+from app.routes.auth import get_current_user, require_admin, require_operator
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -14,9 +15,10 @@ router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 @router.get("/stats")
 def get_dashboard_stats(
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(require_admin)
 ):
-    ahora = datetime.now(timezone.utc)
+    ahora = _ahora_local()
+    inventario = obtener_stats_dashboard(db)
 
     viajes_activos = db.query(Viaje).filter(
         Viaje.fecha_salida >= ahora,
@@ -32,7 +34,7 @@ def get_dashboard_stats(
 
     total_tickets = db.query(Ticket).count()
 
-    vendidos = db.query(Ticket).count()
+    vendidos = inventario["asientos_vendidos"]
 
     proximo_viaje = db.query(Viaje).filter(
         Viaje.fecha_salida >= ahora,
@@ -45,6 +47,9 @@ def get_dashboard_stats(
         "total_buses": total_buses,
         "total_tickets": total_tickets,
         "vendidos": vendidos,
+        "comprometidos": vendidos + inventario["asientos_abonados"],
+        "capacidad_total": inventario["capacidad_total"],
+        "incidencias_conciliacion": inventario["incidencias_conciliacion"],
         "proximo_viaje": {
             "id": proximo_viaje.id if proximo_viaje else None,
             "nombre": proximo_viaje.nombre if proximo_viaje else None,

@@ -7,9 +7,9 @@ import { cn } from "@/lib/utils"
 import type { ViajeEstadoFiltro } from "@/types/viaje"
 
 const ESTADO_OPTIONS: { value: ViajeEstadoFiltro; label: string }[] = [
-  { value: "todos", label: "Todos" },
+  { value: "todos", label: "Recientes y próximos" },
   { value: "proximos", label: "Próximos" },
-  { value: "pasados", label: "Pasados" },
+  { value: "pasados", label: "Histórico" },
 ]
 
 type ViajesFiltersProps = {

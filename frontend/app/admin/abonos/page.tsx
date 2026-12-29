@@ -1,8 +1,12 @@
 "use client"
 
-import { useState, useEffect, useCallback, useMemo } from "react"
+import { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import { useRouter } from "next/navigation"
+import { operationId, completeOperation } from "@/lib/api/operation"
+import { escapeHtml } from "@/lib/html"
+import { PaymentCorrectionDialog, type RegisteredPayment } from "@/features/viajes/components/payment-correction-dialog"
 import Swal from "sweetalert2"
+import { parseApiError } from "@/lib/api/errors"
 import {
   Ban,
   ClipboardCopy,
@@ -72,6 +76,7 @@ type AbonoPlan = {
   viaje_id: number
   cliente_nombre: string
   telefono: string | null
+  movimientos: RegisteredPayment[]
   cantidad_asientos_proyectados: number
   precio_total: number
   estado: "activo" | "completado" | "cancelado"
@@ -136,6 +141,7 @@ export default function AbonosPage() {
 
   // ── Dialog state ─────────────────────────────────────────
   const [createOpen, setCreateOpen] = useState(false)
+  const [correctionPlan, setCorrectionPlan] = useState<AbonoPlan | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
 
   // ── Fetch abonos ─────────────────────────────────────────
@@ -144,7 +150,7 @@ export default function AbonosPage() {
     setErrorMsg("")
     try {
       const res = await fetch(
-        `${API_URL}/api/abonos/?incluir_pasados=${incluirPasados}`,
+        `${API_URL}/api/abonos/?incluir_pasados=${incluirPasados}&incluir_cancelados=${incluirPasados}`,
         { headers: getAuthHeaders() }
       )
       if (res.status === 401) {
@@ -171,7 +177,7 @@ export default function AbonosPage() {
       if (res.ok) {
         const data = await res.json()
         const viajesDisponibles = data
-          .filter((v: any) => v.estado !== "cancelado" && isViajeProximo(v.fecha_salida))
+          .filter((v: any) => v.admite_ventas === true)
           .map((v: any) => ({ id: v.id, nombre: v.nombre }))
         setViajes(viajesDisponibles)
       }
@@ -253,8 +259,7 @@ export default function AbonosPage() {
       })
 
       if (!res.ok) {
-        const errBody = await res.json().catch(() => null)
-        throw new Error(errBody?.detail ?? "Error al crear el plan de abono")
+        throw new Error(await parseApiError(res))
       }
 
       Swal.fire({
@@ -278,14 +283,16 @@ export default function AbonosPage() {
     }
   }
 
+  const paymentOperations = useRef(new Map<number, { amount: number; id: string }>())
+
   async function handleRegistrarPago(plan: AbonoPlan) {
     const { value: monto } = await Swal.fire({
       title: "Registrar pago",
       html: `
         <div style="text-align:left; font-size:14px; margin-bottom:10px;">
-          <p><strong>Cliente:</strong> ${plan.cliente_nombre}</p>
-          <p><strong>Viaje:</strong> ${plan.viaje?.nombre ?? "—"}</p>
-          <p><strong>Saldo pendiente:</strong> ${formatCurrency(plan.saldo_pendiente)}</p>
+          <p><strong>Cliente:</strong> ${escapeHtml(plan.cliente_nombre)}</p>
+          <p><strong>Viaje:</strong> ${escapeHtml(plan.viaje?.nombre ?? "—")}</p>
+          <p><strong>Saldo pendiente:</strong> ${escapeHtml(formatCurrency(plan.saldo_pendiente))}</p>
         </div>
       `,
       input: "number",
@@ -307,23 +314,30 @@ export default function AbonosPage() {
     if (monto === undefined || monto === null || monto === "") return
 
     try {
+      const amount = Number(monto)
+      let operation = paymentOperations.current.get(plan.id)
+      if (operation?.amount !== amount) {
+        operation = { amount, id: await operationId(`pago:${plan.id}`, String(amount)) }
+        paymentOperations.current.set(plan.id, operation)
+      }
       const res = await fetch(`${API_URL}/api/abonos/${plan.id}/pagos`, {
         method: "POST",
         headers: getAuthHeaders(),
-        body: JSON.stringify({ monto: Number(monto) }),
+        body: JSON.stringify({ monto: amount, operacion_id: operation.id }),
       })
 
       if (!res.ok) {
-        const errBody = await res.json().catch(() => null)
-        throw new Error(errBody?.detail ?? "No se pudo registrar el pago.")
+        throw new Error(await parseApiError(res))
       }
 
       const data = await res.json()
 
+      paymentOperations.current.delete(plan.id)
+      completeOperation(`pago:${plan.id}`)
       if (data.token_codigo) {
         await Swal.fire({
           title: "¡Plan completado!",
-          html: `El abono llegó al 100%. Token generado: <strong class="font-mono text-lg">${data.token_codigo}</strong>`,
+          html: `El abono llegó al 100%. Token generado: <strong class="font-mono text-lg">${escapeHtml(data.token_codigo)}</strong>`,
           icon: "success",
           confirmButtonColor: "#171717",
         })
@@ -350,9 +364,12 @@ export default function AbonosPage() {
 
   async function handleCancelar(plan: AbonoPlan) {
     const result = await Swal.fire({
-      title: `¿Cancelar el abono de "${plan.cliente_nombre}"?`,
-      text: "Esta acción solo cambia el estado del plan a cancelado; los pagos ya registrados no se revierten.",
+      titleText: `¿Cancelar el abono de "${plan.cliente_nombre}"?`,
+      text: "Libera el compromiso comercial y cancela su token. Primero deben cancelarse sus tiquetes vigentes. Conserva pagos e historial; cualquier devolución se concilia aparte.",
       icon: "warning",
+      input: "textarea",
+      inputLabel: "Motivo de la cancelación definitiva",
+      inputValidator: value => !value || value.trim().length < 10 || value.length > 500 ? "Escribe entre 10 y 500 caracteres." : undefined,
       showCancelButton: true,
       confirmButtonColor: "#dc2626",
       cancelButtonColor: "#171717",
@@ -366,11 +383,11 @@ export default function AbonosPage() {
       const res = await fetch(`${API_URL}/api/abonos/${plan.id}/cancelar`, {
         method: "PATCH",
         headers: getAuthHeaders(),
+        body: JSON.stringify({ motivo: String(result.value).trim() }),
       })
 
       if (!res.ok) {
-        const errBody = await res.json().catch(() => null)
-        throw new Error(errBody?.detail ?? "No se pudo cancelar el plan.")
+        throw new Error(await parseApiError(res))
       }
 
       Swal.fire({
@@ -465,7 +482,7 @@ export default function AbonosPage() {
               onCheckedChange={setIncluirPasados}
             />
             <Label htmlFor="incluir-pasados" className="text-sm text-muted-foreground">
-              Incluir viajes finalizados/cancelados
+              Ver histórico (incluye cancelaciones)
             </Label>
           </div>
         </div>
@@ -526,7 +543,7 @@ export default function AbonosPage() {
               <p className="mt-1 text-sm text-muted-foreground">
                 {incluirPasados
                   ? "Crea el primer plan para llevar el control de pagos de un cliente."
-                  : "Crea el primer plan, o activa \"Incluir viajes finalizados/cancelados\" si esperabas ver un plan de un viaje que ya pasó."}
+                  : "Crea el primer plan, o activa \"Ver histórico (incluye cancelaciones)\" si esperabas ver un plan de un viaje que ya pasó."}
               </p>
             </div>
             <Button onClick={() => setCreateOpen(true)}>
@@ -662,7 +679,7 @@ export default function AbonosPage() {
 
                       {/* Acciones */}
                       <TableCell className="pr-5 text-right">
-                        <DropdownMenu>
+                        <DropdownMenu modal={false}>
                           <DropdownMenuTrigger asChild>
                             <Button
                               variant="ghost"
@@ -674,6 +691,7 @@ export default function AbonosPage() {
                             </Button>
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end">
+                            {!!plan.movimientos?.length && <DropdownMenuItem onClick={() => setCorrectionPlan(plan)}>Corregir pago registrado</DropdownMenuItem>}
                             {plan.estado === "activo" && (
                               <DropdownMenuItem onClick={() => handleRegistrarPago(plan)}>
                                 <CreditCard className="mr-2 h-4 w-4" />
@@ -688,7 +706,7 @@ export default function AbonosPage() {
                                 Copiar código de token
                               </DropdownMenuItem>
                             )}
-                            {plan.estado === "activo" && (
+                            {plan.estado !== "cancelado" && (
                               <>
                                 <DropdownMenuSeparator />
                                 <DropdownMenuItem
@@ -713,6 +731,7 @@ export default function AbonosPage() {
       </div>
 
       {/* ── Create Dialog ── */}
+      <PaymentCorrectionDialog plan={correctionPlan} onClose={() => setCorrectionPlan(null)} onCorrected={() => { void fetchPlanes() }} />
       <AbonoPlanCreateDialog
         open={createOpen}
         onOpenChange={setCreateOpen}

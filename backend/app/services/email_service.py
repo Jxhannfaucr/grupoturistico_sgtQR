@@ -1,4 +1,5 @@
 import os
+import logging
 import io
 import base64
 import qrcode
@@ -32,7 +33,7 @@ def generar_pdf_memoria(viaje, tickets_db):
         })
 
     templates_dir = os.path.join(os.path.dirname(__file__), "../templates")
-    env = Environment(loader=FileSystemLoader(templates_dir))
+    env = Environment(loader=FileSystemLoader(templates_dir), autoescape=True)
     template = env.get_template("tiquete.html")
 
     fecha_str = viaje.fecha_salida.strftime("%d/%m/%Y") if viaje.fecha_salida else "--"
@@ -87,10 +88,10 @@ def enviar_tiquetes_async(email_destino: str, viaje, tickets_db):
         }
         
         email = resend.Emails.send(params)
-        print(f"Correo enviado exitosamente a {email_destino}: {email}")
+        logging.getLogger("sgtqr.email").info("notification_sent")
         
     except Exception as e:
-        print(f"Error crítico enviando correo a {email_destino}: {str(e)}")
+        logging.getLogger("sgtqr.email").error("notification_failed category=%s", type(e).__name__)
     
     finally:
         # LÓGICA DE LIMPIEZA FORZADA DE MEMORIA (Mitigación de OOM)
