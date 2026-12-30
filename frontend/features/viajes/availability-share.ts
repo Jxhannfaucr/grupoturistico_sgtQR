@@ -24,7 +24,7 @@ export function createAvailabilityShare(
   },
   capturedAt = new Date()
 ): AvailabilityShare {
-  if (!["2x2_estandar", "2x2_refuerzo", "3x2_ancho"].includes(map.tipo_plantilla)) {
+  if (!["2x2_estandar", "2x2_refuerzo", "3x2_ancho", "2x57"].includes(map.tipo_plantilla)) {
     throw new Error("La distribución de este bus no está disponible para compartir.")
   }
   const seats = map.mapa.map(seat => ({ numero: seat.numero, ocupado: isSeatOccupied(seat) }))
@@ -35,6 +35,9 @@ export function createAvailabilityShare(
     throw new Error("El mapa está incompleto o tiene numeración inválida. Actualiza el viaje antes de compartir.")
   }
   const inventory = map.capacidad_comercial
+  if (map.tipo_plantilla === "2x57" && (seats.length !== 57 || seats.some((s, i) => s.numero !== String(i + 1)))) {
+    throw new Error("El mapa 2x57 debe contener los asientos 1 al 57.")
+  }
   if (!inventory || !Number.isInteger(inventory.disponibles_venta) || inventory.disponibles_venta < 0 ||
       !Number.isInteger(inventory.comprometidos) || inventory.comprometidos < 0 ||
       inventory.disponibles_venta > seats.filter(s => !s.ocupado).length ||

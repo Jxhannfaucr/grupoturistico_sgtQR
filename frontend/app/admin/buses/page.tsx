@@ -84,9 +84,11 @@ const busSchema = z.object({
     .number()
     .int("Debe ser un número entero")
     .positive("La capacidad debe ser mayor a 0"),
-  tipo_plantilla: z.enum(["2x2_estandar", "3x2_ancho", "2x2_refuerzo"], {
+  tipo_plantilla: z.enum(["2x2_estandar", "3x2_ancho", "2x2_refuerzo", "2x57"], {
     required_error: "Seleccione una distribución",
   }),
+}).refine(values => values.tipo_plantilla !== "2x57" || values.capacidad_total === 57, {
+  message: "El modelo 2x57 requiere exactamente 57 asientos.", path: ["capacidad_total"],
 })
 
 type BusFormValues = z.infer<typeof busSchema>
@@ -541,6 +543,7 @@ function BusFormDialog({
       tipo_plantilla: "2x2_estandar",
     },
   })
+  const is2x57 = form.watch("tipo_plantilla") === "2x57"
 
   useEffect(() => {
     if (open) {
@@ -606,6 +609,7 @@ function BusFormDialog({
                     <FormControl>
                       <Input
                         type="number"
+                        disabled={is2x57}
                         min={1}
                         placeholder="Ej. 45"
                         className="rounded-xl"
@@ -623,7 +627,13 @@ function BusFormDialog({
                 render={({ field }) => (
                   <FormItem>
                     <FormLabel>Distribución</FormLabel>
-                    <Select onValueChange={field.onChange} defaultValue={field.value}>
+                    <Select disabled={isEditing && is2x57} onValueChange={value => {
+                      field.onChange(value)
+                      if (value === "2x57") {
+                        form.setValue("capacidad_total", 57, { shouldValidate: true })
+                        if (!form.getValues("nombre").trim()) form.setValue("nombre", "2x57")
+                      }
+                    }} value={field.value}>
                       <FormControl>
                         <SelectTrigger className="rounded-xl">
                           <SelectValue placeholder="Seleccione..." />
@@ -633,6 +643,7 @@ function BusFormDialog({
                         <SelectItem value="2x2_estandar">2x2 Estándar</SelectItem>
                         <SelectItem value="3x2_ancho">3x2 Ancho</SelectItem>
                         <SelectItem value="2x2_refuerzo">2x2 + Refuerzo</SelectItem>
+                        <SelectItem value="2x57" disabled={isEditing}>2x57</SelectItem>
                       </SelectContent>
                     </Select>
                     <FormMessage />

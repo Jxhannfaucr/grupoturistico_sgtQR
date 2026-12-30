@@ -62,6 +62,8 @@ def actualizar_bus(
         raise HTTPException(status_code=404, detail="Bus no encontrado.")
     
     update_data = bus_in.model_dump(exclude_unset=True)
+    if bus.tipo_plantilla == "2x57" and "capacidad_total" in update_data and update_data["capacidad_total"] != 57:
+        raise HTTPException(422, "El modelo 2x57 requiere exactamente 57 asientos.")
     if "capacidad_total" in update_data and update_data["capacidad_total"] != bus.capacidad_total:
         from app.models.viaje import Viaje
         if db.query(Viaje).filter(Viaje.bus_id == bus_id).first():

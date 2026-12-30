@@ -5,6 +5,7 @@ import { ArrowRight, Info, X, Bus } from "lucide-react"
 import { clsx } from "clsx"
 import { twMerge } from "tailwind-merge"
 import Swal from "sweetalert2"
+import { buildSeatRows } from "@/features/viajes/seat-layout"
 
 // ─── Utilidad cn() ───────────────────────────────────────────────────────────
 function cn(...inputs: Parameters<typeof clsx>) {
@@ -54,21 +55,7 @@ export function SeatSelector({
     [totalAsientos]
   )
 
-  const rows = useMemo(() => {
-    const result: { layout: string; seats: string[] }[] = []
-    let i = 0
-    while (i < seats.length) {
-      const rem = seats.length - i
-      if (tipoPlantilla === "2x2_refuerzo" && rem === 5) {
-        result.push({ layout: "full_5", seats: seats.slice(i, i + 5) }); i += 5
-      } else if (tipoPlantilla === "3x2_ancho") {
-        result.push({ layout: "3+2", seats: seats.slice(i, i + 5) }); i += 5
-      } else {
-        result.push({ layout: "2+2", seats: seats.slice(i, i + 4) }); i += 4
-      }
-    }
-    return result
-  }, [seats, tipoPlantilla])
+  const rows = useMemo(() => buildSeatRows(seats, tipoPlantilla), [seats, tipoPlantilla])
 
   // ── Handler de Clics (Comunica al padre el estado del timer) ─────────────
   const handleSeatClick = useCallback(async (numero: string) => {
@@ -193,7 +180,7 @@ export function SeatSelector({
           </div>
         </div>
 
-        <BusScaler is3x2={is3x2}>
+        <BusScaler is3x2={is3x2} fitFullBus={tipoPlantilla === "2x57"}>
           <div
             className={cn(
               "relative rounded-[36px] overflow-hidden",
@@ -243,7 +230,7 @@ export function SeatSelector({
                     }}
                   >
                     {row.layout === "full_5" ? (
-                      <div className="flex gap-2 bg-white px-1 rounded-lg">
+                      <div className={cn("flex bg-white rounded-lg", tipoPlantilla === "2x57" ? "gap-1.5" : "gap-2 px-1")}>
                         {row.seats.map((num) => (
                           <SeatButton key={num} numero={num}
                             isOccupied={ocupados.includes(num)}
@@ -359,7 +346,7 @@ export function SeatSelector({
   )
 }
 
-function BusScaler({ is3x2, children }: { is3x2: boolean; children: React.ReactNode }) {
+function BusScaler({ is3x2, fitFullBus = false, children }: { is3x2: boolean; fitFullBus?: boolean; children: React.ReactNode }) {
   const wrapperRef = useRef<HTMLDivElement>(null)
   const innerRef   = useRef<HTMLDivElement>(null)
   const NATURAL_W = is3x2 ? 316 : 266
@@ -370,8 +357,10 @@ function BusScaler({ is3x2, children }: { is3x2: boolean; children: React.ReactN
     if (!wrapper || !inner) return
 
     const apply = () => {
-      const available = wrapper.clientWidth
-      const scale     = available >= NATURAL_W ? 1 : available / NATURAL_W
+      const padding = fitFullBus ? parseFloat(getComputedStyle(wrapper).paddingLeft) + parseFloat(getComputedStyle(wrapper).paddingRight) : 0
+      const available = wrapper.clientWidth - padding
+      const naturalWidth = fitFullBus ? inner.offsetWidth : NATURAL_W
+      const scale     = available >= naturalWidth ? 1 : available / naturalWidth
       inner.style.setProperty("--bus-scale", String(scale.toFixed(4)))
       const naturalH = inner.scrollHeight
       wrapper.style.height = scale < 1 ? `${naturalH * scale}px` : ""
@@ -381,7 +370,7 @@ function BusScaler({ is3x2, children }: { is3x2: boolean; children: React.ReactN
     const ro = new ResizeObserver(apply)
     ro.observe(wrapper)
     return () => ro.disconnect()
-  }, [is3x2, NATURAL_W])
+  }, [is3x2, NATURAL_W, fitFullBus])
 
   return (
     <div ref={wrapperRef} className="ss-bus-scaler px-4 mb-2">

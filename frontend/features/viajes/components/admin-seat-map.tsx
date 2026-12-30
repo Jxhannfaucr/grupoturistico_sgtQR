@@ -109,7 +109,7 @@ export function AdminSeatMap({ totalAsientos, tipoPlantilla, asientosInfo }: Adm
           </div>
         </div>
 
-        <BusScaler is3x2={is3x2}>
+        <BusScaler is3x2={is3x2} fitFullBus={tipoPlantilla === "2x57"}>
           <div
             className={cn(
               "relative rounded-[36px] overflow-hidden",
@@ -147,7 +147,7 @@ export function AdminSeatMap({ totalAsientos, tipoPlantilla, asientosInfo }: Adm
                     style={{ gap: row.layout === "3+2" ? 50 : (row.layout === "full_5" ? 8 : undefined) }}
                   >
                     {row.layout === "full_5" ? (
-                      <div className="flex gap-2 bg-white px-1 rounded-lg">
+                      <div className={cn("flex bg-white rounded-lg", tipoPlantilla === "2x57" ? "gap-1.5" : "gap-2 px-1")}>
                         {row.seats.map((num) => (
                           <AdminSeatButton 
                             key={num} 
@@ -201,7 +201,7 @@ export function AdminSeatMap({ totalAsientos, tipoPlantilla, asientosInfo }: Adm
   )
 }
 
-function BusScaler({ is3x2, children }: { is3x2: boolean; children: React.ReactNode }) {
+function BusScaler({ is3x2, fitFullBus = false, children }: { is3x2: boolean; fitFullBus?: boolean; children: React.ReactNode }) {
   const wrapperRef = useRef<HTMLDivElement>(null)
   const innerRef   = useRef<HTMLDivElement>(null)
   const NATURAL_W = is3x2 ? 316 : 266
@@ -209,15 +209,17 @@ function BusScaler({ is3x2, children }: { is3x2: boolean; children: React.ReactN
   useEffect(() => {
     const apply = () => {
       if (!wrapperRef.current || !innerRef.current) return
-      const available = wrapperRef.current.clientWidth
-      const scale     = available >= NATURAL_W ? 1 : available / NATURAL_W
+      const padding = fitFullBus ? parseFloat(getComputedStyle(wrapperRef.current).paddingLeft) + parseFloat(getComputedStyle(wrapperRef.current).paddingRight) : 0
+      const available = wrapperRef.current.clientWidth - padding
+      const naturalWidth = fitFullBus ? innerRef.current.offsetWidth : NATURAL_W
+      const scale     = available >= naturalWidth ? 1 : available / naturalWidth
       innerRef.current.style.setProperty("--bus-scale", String(scale.toFixed(4)))
       wrapperRef.current.style.height = scale < 1 ? `${innerRef.current.scrollHeight * scale}px` : ""
     }
     apply()
     window.addEventListener("resize", apply)
     return () => window.removeEventListener("resize", apply)
-  }, [is3x2, NATURAL_W])
+  }, [is3x2, NATURAL_W, fitFullBus])
 
   return (
     <div ref={wrapperRef} className="ss-bus-scaler px-4 mb-2">

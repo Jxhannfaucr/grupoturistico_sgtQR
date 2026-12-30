@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test"
-import { readFile, writeFile } from "node:fs/promises"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { createAvailabilityShare, availabilityFilename } from "../../features/viajes/availability-share"
 import { buildSeatRows } from "../../features/viajes/seat-layout"
 
@@ -36,7 +36,21 @@ test("distribuciones existentes, numeración real, privacidad y fecha estable", 
   expect(availabilityFilename("../../Viaje / Caribe 🌴")).toBe("disponibilidad-viaje-caribe.png")
 })
 
-for (const [template, total] of [["2x2_estandar", 48], ["2x2_refuerzo", 49], ["3x2_ancho", 60]] as const) {
+test("2x57: trece filas estándar y cinco plazas traseras individuales", () => {
+  const numbers = Array.from({ length: 57 }, (_, i) => i + 1)
+  const rows = buildSeatRows(numbers, "2x57")
+  expect(rows).toHaveLength(14)
+  expect(rows.slice(0, 13)).toEqual(Array.from({ length: 13 }, (_, i) => ({ layout: "2+2", seats: [1,2,3,4].map(n => n + i*4) })))
+  expect(rows.at(-1)).toEqual({ layout: "full_5", seats: [53,54,57,55,56] })
+  expect(new Set(rows.flatMap(r => r.seats)).size).toBe(57)
+  expect(numbers).toEqual(Array.from({ length: 57 }, (_, i) => i + 1))
+  expect(() => buildSeatRows(numbers.slice(1), "2x57")).toThrow(/57/)
+  const invalid = fixture(57, "2x57", 0)
+  invalid.mapa.forEach((s, i) => { s.numero = String(i + 20) })
+  expect(() => createAvailabilityShare(trip, invalid)).toThrow(/1 al 57/)
+})
+
+for (const [template, total] of [["2x2_estandar", 48], ["2x2_refuerzo", 49], ["3x2_ancho", 60], ["2x57", 57]] as const) {
   test(`PNG completo, privacidad y descarga: ${template}`, async ({ page }, testInfo) => {
     const apiCalls: string[] = []
     const map = fixture(total, template)
@@ -84,7 +98,15 @@ for (const [template, total] of [["2x2_estandar", 48], ["2x2_refuerzo", 49], ["3
     expect(drawn.map(d => d.text).join(" ")).not.toMatch(/PRIVADO|example|25[.,]?000|913/)
     expect(drawn.map(d => d.text)).toContain(trip.nombre)
     const seatLabels = drawn.filter(d => /^\d+$/.test(d.text) && d.y > 700 && d.y < 1610)
-    expect(seatLabels.map(d => d.text)).toEqual(map.mapa.map(s => s.numero))
+    const renderedSeats = buildSeatRows(map.mapa, template).flatMap(row => row.seats)
+    expect(seatLabels.map(d => d.text)).toEqual(renderedSeats.map(s => s.numero))
+    if (template === "2x57") {
+      const rear = seatLabels.slice(-5)
+      expect(rear.map(s => s.text)).toEqual(["53", "54", "57", "55", "56"])
+      expect(new Set(rear.map(s => s.y)).size).toBe(1)
+      expect(rear[2].x).toBeCloseTo(540, 1)
+      expect(rear.map(s => s.x)).toEqual(rear.map(s => s.x).sort((a,b) => a-b))
+    }
     expect(seatLabels.every(d => d.x > 70 && d.x < 1010 && d.y > 700 && d.y < 1610)).toBe(true)
     const pngBytes = await preview.evaluate(async (img: HTMLImageElement) => Array.from(new Uint8Array(await (await fetch(img.src)).arrayBuffer())))
     expect(Buffer.from(pngBytes).readUInt32BE(16)).toBe(1080)
@@ -95,9 +117,13 @@ for (const [template, total] of [["2x2_estandar", 48], ["2x2_refuerzo", 49], ["3
       const ctx = c.getContext("2d")!; ctx.drawImage(img, 0, 0)
       return labels.map(p => Array.from(ctx.getImageData(p.x - 28, p.y - 12, 1, 1).data).slice(0, 3))
     }, seatLabels)
-    expect(pixels).toEqual(map.mapa.map(s => s.pasajero ? [239, 68, 68] : [34, 197, 94]))
+    expect(pixels).toEqual(renderedSeats.map(s => s.pasajero ? [239, 68, 68] : [34, 197, 94]))
     await writeFile(testInfo.outputPath("poster.png"), Buffer.from(pngBytes))
     await testInfo.attach(`poster-${template}.png`, { body: Buffer.from(pngBytes), contentType: "image/png" })
+    if (template === "2x57" && testInfo.project.name === "chromium-desktop") {
+      await mkdir("test-results/2x57-preview", { recursive: true })
+      await writeFile("test-results/2x57-preview/poster.png", Buffer.from(pngBytes))
+    }
     await preview.screenshot({ path: testInfo.outputPath("preview.png") })
     // El scroll del panel no interviene en la descarga del PNG ya generado.
     await page.evaluate(() => window.scrollTo(0, 1200))
@@ -109,6 +135,10 @@ for (const [template, total] of [["2x2_estandar", 48], ["2x2_refuerzo", 49], ["3
     expect(apiCalls).toEqual(["GET /api/viajes/913/asientos-admin", "GET /api/viajes/913", "GET /api/viajes/913/asientos-admin"])
     await dialog.getByRole("button", { name: "Close", exact: true }).click()
     await expect(adminSeats).toHaveCount(total)
+    if (template === "2x57" && testInfo.project.name === "chromium-desktop") {
+      await expect(dialog).toHaveCount(0)
+      await page.locator(".ss-bus-inner").screenshot({ path: "test-results/2x57-preview/bus-admin.png" })
+    }
     await adminSeats.first().click()
     await expect(page.getByText("PASAJERO_PRIVADO", { exact: false })).toBeVisible()
   })
